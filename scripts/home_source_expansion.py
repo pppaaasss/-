@@ -7,10 +7,13 @@ import time
 from datetime import datetime, timezone
 from urllib.parse import quote, urlencode
 
-MAX_FILES = 48  # Existing registry intake ceiling, shared with discovered files.
-MAX_REQUESTS = 144  # Existing worst case: 48 files x (history + two revisions).
+MAX_FILES = 120  # Shared ceiling across registry files and GitHub search discovery.
+MAX_REQUESTS = 420  # Bounded within GitHub Actions token rate limits.
+MAX_REPOSITORIES = 40  # Bounded repository tree scans per daily discovery run.
 MAX_READ_SECONDS = 20
 MAX_SECONDS = 1200  # Below the existing 30-minute workflow ceiling.
+SEARCH_TERMS = ('iptv cctv', 'iptv china', 'iptv 卫视', 'iptv 央视', 'iptv-api ipv4')
+SEARCH_LOOKBACK_SECONDS = 72 * 3600
 
 
 class IntakeBudgetExceeded(ValueError):
@@ -55,25 +58,25 @@ class ReadBudget:
 
 def discover_files(now, read, seen, audit):
     # Repository activity is only a search hint. verified_text remains mandatory.
-    day = datetime.fromtimestamp(now - 86400, timezone.utc).strftime('%Y-%m-%d')
-    # Three bounded, target-oriented searches; no broad worldwide fallback.
+    day = datetime.fromtimestamp(now - SEARCH_LOOKBACK_SECONDS, timezone.utc).strftime('%Y-%m-%d')
+    # Bounded, target-oriented searches; no broad worldwide fallback.
     repositories = {}
     successes = 0
     audit['search_incomplete'] = False
     audit['query_results'] = []
-    for terms in ('iptv cctv', 'iptv china', 'iptv 卫视'):
+    for terms in SEARCH_TERMS:
         query = terms + ' pushed:>=' + day + ' archived:false'
         audit['queries'].append(query)
         try:
             result = json.loads(read('https://api.github.com/search/repositories?' + urlencode(
-                dict(q=query, sort='updated', order='desc', per_page=20)), True))
+                dict(q=query, sort='updated', order='desc', per_page=30)), True))
             items = result.get('items')
             if not isinstance(items, list):
                 raise ValueError('invalid_search_response')
             successes += 1
             audit['search_incomplete'] |= bool(result.get('incomplete_results'))
-            audit['query_results'].append(dict(query=query, total_count=result.get('total_count'), returned=len(items[:20])))
-            for repo in items[:20]:
+            audit['query_results'].append(dict(query=query, total_count=result.get('total_count'), returned=len(items[:30])))
+            for repo in items[:30]:
                 name = repo.get('full_name', '')
                 if name not in repositories:
                     repositories[name] = dict(repo, discovery_query=query)
@@ -85,10 +88,10 @@ def discover_files(now, read, seen, audit):
         raise ValueError('all_search_queries_failed')
     items = sorted(repositories.values(), key=lambda r: (-repository_relevance(r), r.get('full_name', '')))
     audit['search_unique_repositories'] = len(items)
-    audit['repository_scan_limited'] = len(items) > 20
+    audit['repository_scan_limited'] = len(items) > MAX_REPOSITORIES
     pools = []
     visited = set()
-    for repo in items[:20]:
+    for repo in items[:MAX_REPOSITORIES]:
         name, branch = repo.get('full_name', ''), repo.get('default_branch', '')
         query = repo['discovery_query']
         if getattr(read, 'requests', 0) >= MAX_REQUESTS - 3:
@@ -163,6 +166,7 @@ def file_priority(entry):
     name = parts[-1]
     # Heuristics only; freshness still requires per-file content evidence.
     historical = any(p in ('archive', 'archives', 'backup', 'backups', 'test', 'tests', 'examples') for p in parts)
-    preferred = name in ('live.m3u', 'live.m3u8', 'ipv4.m3u', 'ipv4.txt',
-                         'result.m3u', 'result.m3u8', 'best_sorted.m3u', 'live_cn.m3u')
+    preferred = name in ('live.m3u', 'live.m3u8', 'live.txt', 'ipv4.m3u', 'ipv4.m3u8', 'ipv4.txt',
+                         'result.m3u', 'result.m3u8', 'best_sorted.m3u', 'live_cn.m3u',
+                         'cn.m3u', 'cn.m3u8', 'iptv.m3u', 'iptv.m3u8')
     return (historical, -target_relevance(path), not preferred, not path.endswith(('.m3u', '.m3u8')), path)

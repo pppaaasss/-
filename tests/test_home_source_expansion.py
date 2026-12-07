@@ -34,7 +34,7 @@ class ExpansionTests(ThinFixture):
                     {'type':'blob','mode':'100644','path':'live.m3u','size':300},
                     {'type':'blob','mode':'100644','path':'z.m3u','size':300}]}).encode()
             if '/commits?' in url:
-                age = 90000 if mode in ('stale', 'incomplete') and '/new/' in url else 60
+                age = 73 * 3600 if mode in ('stale', 'incomplete') and '/new/' in url else 60
                 return json.dumps([{'sha':'a'*40,'commit':{'committer':{'date':timestamp(self.now-age)}}},
                     {'sha':'b'*40,'commit':{'committer':{'date':timestamp(self.now-3600)}}}]).encode()
             route = 'same' if mode == 'duplicate' else ('new' if '/new/' in url else 'same')
@@ -62,7 +62,7 @@ class ExpansionTests(ThinFixture):
     def test_repository_activity_does_not_admit_stale_file(self):
         (m,s,e,f,a),calls=self.run_collect('stale')
         self.assertEqual(m['candidate_count'],1)
-        self.assertTrue(any(x['reason']=='playlist_not_updated_within_24h' for x in f))
+        self.assertTrue(any(x['reason']=='playlist_not_updated_within_72h' for x in f))
         self.assertEqual(a['stop_reason'],'bounded_search_results_exhausted')
 
     def test_duplicate_discovery_does_not_fill_target(self):
@@ -159,7 +159,7 @@ class DiscoveryFairnessTests(unittest.TestCase):
             calls.append(url)
             if '/search/' in url:
                 q=parse_qs(urlsplit(url).query)['q'][0]
-                self.assertTrue(any(t in q for t in ('cctv','china','卫视')))
+                self.assertTrue(any(t in q for t in ('cctv','china','卫视','央视','iptv-api')))
                 return json.dumps({'items':[
                     dict(full_name='o/foreign',default_branch='main',description='Worldwide entertainment'),
                     dict(full_name='o/china',default_branch='main',description='CCTV 中国卫视')]}).encode()
@@ -169,12 +169,12 @@ class DiscoveryFairnessTests(unittest.TestCase):
         audit=dict(queries=[],errors=[],repositories_examined=0,rejected_repository_metadata=0,truncated_trees=0)
         rows=list(expansion.discover_files(1791060000,read,set(),audit))
         self.assertTrue(all('/cn/' in r['url'] for r in rows[:6]))
-        self.assertEqual(len([u for u in calls if '/search/' in u]),3)
+        self.assertEqual(len([u for u in calls if '/search/' in u]),len(expansion.SEARCH_TERMS))
         self.assertEqual(audit['repositories_examined'],2)  # cross-query dedup
         self.assertTrue(all('discovery_query' in r for r in rows))
 
     def test_relevance_never_increases_shared_limits(self):
-        self.assertEqual((expansion.MAX_FILES, expansion.MAX_REQUESTS, expansion.MAX_SECONDS),(48,144,1200))
+        self.assertEqual((expansion.MAX_FILES, expansion.MAX_REQUESTS, expansion.MAX_SECONDS),(120,420,1200))
         calls=[]
         def read(url,api=False):
             calls.append(url)

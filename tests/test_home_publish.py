@@ -560,6 +560,48 @@ class HomePublishTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'filename and content hash disagree'):
             self.publish()
 
+    def test_evidence_identical_tied_reports_resolve_deterministically(self):
+        earlier, later = self.incremental_reports()
+        later['summary'] = {
+            'channels': 2, 'good': 1, 'bad': 1, 'unknown': 0,
+            'candidate_queue_remaining': 1730, 'replacements': 1,
+        }
+        reserialized = json.loads(json.dumps(later))
+        reserialized['candidate_results'] = list(reversed(reserialized['candidate_results']))
+        reserialized['summary']['candidate_queue_remaining'] = 1771
+        first = self.queue(later)
+        second = self.queue(reserialized)
+        self.assertNotEqual(first.name, second.name)
+        config = json.loads(self.config_path.read_bytes())
+        self.assertEqual(second, publisher_module.latest_report_path(self.inbox, config))
+        self.write_config(enabled=False)
+        result = publish_latest(root=self.root, config_path=self.config_path,
+            inbox=self.inbox, now_epoch=self.now, inspect_shadow=True, apply=True)
+        self.assertEqual('shadow', result['status'])
+        self.assertEqual(hashlib.sha256(second.read_bytes()).hexdigest(), result['report_sha256'])
+
+    def test_evidence_identical_check_still_rejects_any_real_difference(self):
+        for field in ('candidate', 'decision', 'summary'):
+            with self.subTest(field=field):
+                _earlier, first_report = self.incremental_reports()
+                first_report['summary'] = {
+                    'channels': 2, 'good': 1, 'bad': 1, 'unknown': 0,
+                    'candidate_queue_remaining': 10, 'replacements': 1,
+                }
+                second_report = json.loads(json.dumps(first_report))
+                if field == 'candidate':
+                    second_report['candidate_results'][0]['verification']['startup_s'] = 1.9
+                elif field == 'decision':
+                    second_report['decisions'][0]['reason'] = 'changed_decision_reason'
+                else:
+                    second_report['summary']['bad'] = 2
+                first = self.queue(first_report)
+                second = self.queue(second_report)
+                with self.assertRaisesRegex(RuntimeError, 'same latest timestamp'):
+                    self.publish()
+                first.unlink()
+                second.unlink()
+
     def test_disabled_publisher_never_needs_an_inbox(self):
         self.write_config(enabled=False)
         result = self.publish()

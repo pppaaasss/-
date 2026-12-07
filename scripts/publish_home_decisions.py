@@ -149,6 +149,68 @@ def unique_core_routes(raw: bytes) -> dict[str, Entry]:
     return routes
 
 
+def _report_base_fields(report: dict) -> dict:
+    derived = {"aggregation", "candidate_results", "decisions", "summary"}
+    base = {key: value for key, value in report.items() if key not in derived}
+    base["policy"] = dict(base.get("policy") or {})
+    base["policy"].pop("candidate_sweep_complete", None)
+    return base
+
+
+def _report_aggregation_identity(report: dict) -> tuple[str, set[str], datetime] | None:
+    aggregation = report.get("aggregation")
+    if not isinstance(aggregation, dict):
+        return None
+    cycle_id = aggregation.get("cycle_id")
+    if not isinstance(cycle_id, str) or not re.fullmatch(r"[0-9a-f]{64}", cycle_id):
+        return None
+    if aggregation.get("oldest_measurement_utc") != report["generated_utc"]:
+        return None
+    ids = aggregation.get("batch_ids")
+    if not isinstance(ids, list) or not ids or any(
+        not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{64}", identity)
+        for identity in ids
+    ):
+        return None
+    if len(set(ids)) != len(ids):
+        return None
+    try:
+        oldest = parse_utc(report["generated_utc"])
+        newest = parse_utc(aggregation.get("newest_measurement_utc"))
+    except (RuntimeError, TypeError, ValueError):
+        return None
+    if newest < oldest:
+        return None
+    return cycle_id, set(ids), newest
+
+
+def report_same_evidence(first: dict, second: dict) -> bool:
+    """Recognize two snapshots derived from the exact same household batches.
+
+    Cloud queue count or unsorted candidate ordering can vary if a completed
+    cycle is serialized twice without any new router observations. Reject any
+    difference in household observations, current results, decisions, or batch
+    provenance.
+    """
+    if _report_base_fields(first) != _report_base_fields(second):
+        return False
+    if first.get("decisions") != second.get("decisions"):
+        return False
+    first_summary = dict(first.get("summary") or {})
+    second_summary = dict(second.get("summary") or {})
+    first_summary.pop("candidate_queue_remaining", None)
+    second_summary.pop("candidate_queue_remaining", None)
+    if first_summary != second_summary:
+        return False
+    first_agg = _report_aggregation_identity(first)
+    second_agg = _report_aggregation_identity(second)
+    if first_agg is None or second_agg is None or first_agg != second_agg:
+        return False
+    first_candidates = {row["candidate_id"]: row for row in first["candidate_results"]}
+    second_candidates = {row["candidate_id"]: row for row in second["candidate_results"]}
+    return first_candidates == second_candidates
+
+
 def report_extends(earlier: dict, later: dict) -> bool:
     """Recognize a later snapshot of the same immutable household measurements.
 
@@ -156,45 +218,13 @@ def report_extends(earlier: dict, later: dict) -> bool:
     sweep. Both retain the oldest measurement timestamp for evidence expiry.
     A larger, consistent batch set identifies progress without refreshing age.
     """
-    derived = {"aggregation", "candidate_results", "decisions", "summary"}
-    before = {key: value for key, value in earlier.items() if key not in derived}
-    after = {key: value for key, value in later.items() if key not in derived}
-    before["policy"] = dict(before.get("policy") or {})
-    after["policy"] = dict(after.get("policy") or {})
-    before["policy"].pop("candidate_sweep_complete", None)
-    after["policy"].pop("candidate_sweep_complete", None)
-    if before != after:
+    if _report_base_fields(earlier) != _report_base_fields(later):
         return False
-    old = earlier.get("aggregation")
-    new = later.get("aggregation")
-    if not isinstance(old, dict) or not isinstance(new, dict):
+    old = _report_aggregation_identity(earlier)
+    new = _report_aggregation_identity(later)
+    if old is None or new is None:
         return False
-    cycle_id = old.get("cycle_id")
-    if not isinstance(cycle_id, str) or not re.fullmatch(r"[0-9a-f]{64}", cycle_id):
-        return False
-    if new.get("cycle_id") != cycle_id:
-        return False
-    batches = []
-    for aggregation in (old, new):
-        if aggregation.get("oldest_measurement_utc") != earlier["generated_utc"]:
-            return False
-        ids = aggregation.get("batch_ids")
-        if not isinstance(ids, list) or not ids or any(
-            not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{64}", identity)
-            for identity in ids
-        ):
-            return False
-        if len(set(ids)) != len(ids):
-            return False
-        batches.append(set(ids))
-    if not batches[0] < batches[1]:
-        return False
-    try:
-        if not parse_utc(earlier["generated_utc"]) <= parse_utc(
-            old.get("newest_measurement_utc")
-        ) <= parse_utc(new.get("newest_measurement_utc")):
-            return False
-    except (RuntimeError, TypeError, ValueError):
+    if old[0] != new[0] or not old[1] < new[1] or old[2] > new[2]:
         return False
     candidates = {row["candidate_id"]: row for row in later["candidate_results"]}
     return all(candidates.get(row["candidate_id"]) == row for row in earlier["candidate_results"])
@@ -221,15 +251,34 @@ def latest_report_path(inbox: Path, config: dict) -> Path | None:
     if len(latest) == 1:
         return latest[0]
     # Validate every tied snapshot, including its filename/content hash. Choose
-    # only a unique snapshot containing all earlier evidence unchanged.
+    # only a unique maximal snapshot (or evidence-identical re-serialization)
+    # containing all earlier evidence unchanged.
     reports = [(path, load_report(path, config, now_epoch=None)[0]) for path in latest]
-    newest = [path for path, report in reports if all(
-        path == other_path or report_extends(other, report)
-        for other_path, other in reports
-    )]
-    if len(newest) != 1:
+    newest = [
+        (path, report)
+        for path, report in reports
+        if all(
+            path == other_path or report_extends(other, report) or report_same_evidence(other, report)
+            for other_path, other in reports
+        )
+    ]
+    if not newest:
         raise RuntimeError("multiple home reports claim the same latest timestamp")
-    return newest[0]
+    if len(newest) == 1:
+        return newest[0][0]
+    if not all(
+        report_same_evidence(first, second)
+        for _first_path, first in newest
+        for _second_path, second in newest
+    ):
+        raise RuntimeError("multiple home reports claim the same latest timestamp")
+    return max(
+        newest,
+        key=lambda item: (
+            int((item[1].get("summary") or {}).get("candidate_queue_remaining") or 0),
+            item[0].name,
+        ),
+    )[0]
 
 
 def load_report(path: Path, config: dict, *, now_epoch: float | None) -> tuple[dict, bytes, str]:

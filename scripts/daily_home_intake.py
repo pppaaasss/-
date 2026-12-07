@@ -24,7 +24,9 @@ from scripts.home_test_campaign import eligible_rows, initial_host
 from router.ac86u.home_contract import object_sha256
 from router.ac86u.thin_contract import epoch, timestamp
 
-LIMIT = 500
+LIMIT = 800
+MAX_SOURCE_AGE_SECONDS = 72 * 3600
+MAX_REGISTRY_FILES = 64
 ZONE = ZoneInfo('Asia/Shanghai')
 MAX_BYTES = 12 * 1024 * 1024
 
@@ -80,8 +82,8 @@ def verified_text(url, now, read=read_url):
         raise ValueError('no_file_history')
     latest = commits[0]
     age = now - epoch(latest['commit']['committer']['date'])
-    if not 0 <= age <= 24 * 3600:
-        raise ValueError('playlist_not_updated_within_24h')
+    if not 0 <= age <= MAX_SOURCE_AGE_SECONDS:
+        raise ValueError('playlist_not_updated_within_72h')
     revision = latest['sha']
     if not re.fullmatch('[0-9a-f]{40}', revision):
         raise ValueError('invalid_commit')
@@ -218,11 +220,13 @@ def collect_daily(sources, state, formal, feedback, now, read=None, regional_row
             else:
                 audit['attempted'] = True
                 for source in discover_files(now, budget, seen, audit):
+                    before_rows = len(raw_rows)
                     collect(source, 'search')
-                    manifest, summary = build()
-                    if manifest['candidate_count'] >= LIMIT:
-                        audit['stop_reason'] = 'target_reached'
-                        break
+                    if len(raw_rows) > before_rows:
+                        manifest, summary = build()
+                        if manifest['candidate_count'] >= LIMIT:
+                            audit['stop_reason'] = 'target_reached'
+                            break
                     if len(seen) >= MAX_FILES:
                         audit['stop_reason'] = 'file_budget_exhausted'
                         break
@@ -261,7 +265,7 @@ def main():
     sources = json.loads(registry.read_bytes())['sources'] if registry.exists() else [
         {'url': url, 'group': group} for group, url, _ in build_playlist.SOURCES
         if url.startswith('https://raw.githubusercontent.com/')]
-    sources = list({r['url']: r for r in sources}.values())[:48]
+    sources = list({r['url']: r for r in sources}.values())[:MAX_REGISTRY_FILES]
     manifest, summary, evidence, failures, expansion = collect_daily(
         sources, state, (root/'tv-core.m3u').read_bytes(),
         root/'config/home-route-feedback.json', now,
@@ -283,12 +287,12 @@ def main():
 
 def daily_manifest_ready(manifest, now):
     day = datetime.fromtimestamp(now, ZONE).strftime('%Y%m%d')
-    if manifest.get('daily_intake_day') != day or manifest.get('daily_target') not in (LIMIT, 800):
+    if manifest.get('daily_intake_day') != day or manifest.get('daily_target') not in (LIMIT, 500, 800):
         return False
     if not 0 <= now - epoch(manifest['generated_utc']) <= 24*3600:
         return False
     rows = manifest['candidates']
-    # Accept the previous 800 manifest during deployment; dispatch still caps at 500.
+    # Accept 500/800 manifests during rollout; dispatch still obeys daily_candidates.
     if len(rows) > manifest['daily_target'] or not re.fullmatch('[0-9a-f]{64}', manifest.get('source_evidence_sha256', '')):
         return False
     return True

@@ -3,7 +3,7 @@ name: Collect home-qualified IPTV backups (manual source changes)
 on:
   push:
     branches: [master]
-    paths: ['config/home-publisher.json', 'config/home-thin.json', 'scripts/home_thin_control.py', '.github/workflows/publish-home-decisions.yml']
+    paths: ['config/home-publisher.json', 'config/home-thin.json', 'scripts/home_thin_control.py', 'scripts/publish_home_decisions.py', '.github/workflows/publish-home-decisions.yml']
   repository_dispatch:
     types: [home-observations-ready]
   workflow_dispatch:

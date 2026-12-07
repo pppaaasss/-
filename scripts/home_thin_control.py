@@ -431,6 +431,43 @@ def night_budget_config(state, config, now):
     return config
 
 
+def _daily_candidate_budget_exhausted(state, config, day):
+    if config.get('router_runtime') != 'native-v1':
+        return False
+    budget = state.get('native_budget') or {}
+    if budget.get('day') != day:
+        return False
+    amount = min(64 * 1024 * 1024, config['batch_bytes'])
+    seconds = min(240, config['batch_seconds'])
+    return (budget.get('candidates', 0) >= config['daily_candidates']
+            or budget.get('bytes', 0) + amount > config['daily_bytes']
+            or budget.get('seconds', 0) + seconds > config['daily_seconds']
+            or budget.get('discovery_bytes', 0) + amount > config['discovery_bytes']
+            or budget.get('discovery_seconds', 0) + seconds > config['discovery_seconds'])
+
+
+def _same_cycle_evidence(last_report, cycle):
+    if not isinstance(last_report, dict):
+        return False
+    aggregation = last_report.get('aggregation')
+    if not isinstance(aggregation, dict):
+        return False
+    return (aggregation.get('cycle_id') == cycle['id']
+            and aggregation.get('batch_ids') == sorted(cycle['batch_ids'])
+            and last_report.get('formal_playlist') == cycle['binding']
+            and last_report.get('home_feedback_sha256') == cycle['feedback_sha'])
+
+
+def _finalize_cycle_report(state, cycle, current, feedback, now):
+    if cycle['slot'] not in state['completed_slots']:
+        state['completed_slots'] = (state['completed_slots'] + [cycle['slot']])[-42:]
+    if _same_cycle_evidence(state.get('last_report'), cycle):
+        return None
+    report = complete_report(state, cycle, current, feedback, now)
+    state['last_report'] = report
+    return report
+
+
 def finish_cycle(state, current, feedback, now):
     """Publish collected decisions at the deadline even if discovery has work left."""
     cycle = state.get('cycle')
@@ -443,10 +480,7 @@ def finish_cycle(state, current, feedback, now):
             return None  # Never present incomplete current checks as actionable.
     if now - min(epoch(r['started_utc']) for r in cycle['results'].values()) > 18 * 3600:
         return None
-    report = complete_report(state, cycle, current, feedback, now)
-    state['completed_slots'] = (state['completed_slots'] + [cycle['slot']])[-42:]
-    state['last_report'] = report
-    return report
+    return _finalize_cycle_report(state, cycle, current, feedback, now)
 
 
 def next_tasks(state, cycle, config, current, feedback, now):
@@ -537,7 +571,7 @@ def complete_report(state, cycle, current, feedback, now):
     check = allowed(state, current, feedback)
     remaining = sum(check(row) and identity not in state['tested'] for identity, row in state['queue'].items())
     choices, candidates = {}, []
-    for identity, task in cycle['task_rows'].items():
+    for identity, task in sorted(cycle['task_rows'].items()):
         if task['role'] == 'current':
             continue
         raw = cycle['results'][identity]['result']
@@ -651,14 +685,15 @@ def production_step(state, config, root, reports, now):
         incoming = eligible_today - set(plan['candidate_ids'])
         plan['candidate_ids'] = sorted(set(plan['candidate_ids']) | incoming)
         night_slot = active[1]+'-'+active[0]
-        reopen = bool(incoming)
+        exhausted = _daily_candidate_budget_exhausted(state, config, active[1])
+        reopen = bool(incoming) and not exhausted
         if config.get('daily_verified_intake'):
             # Today's evidence can re-authorize pending IDs already in the old
-            # plan. A manifest is acknowledged once, even if budgets stop it,
-            # so polling cannot repeatedly reopen a resource-exhausted slot.
+            # plan. A manifest is acknowledged once, and never reopens a slot
+            # whose daily candidate/resource budget is already exhausted.
             admission = sha256_bytes(manifest_raw)
-            reopen = bool(eligible_today) and plan.get('daily_admission_sha') != admission
-            if eligible_today:
+            reopen = bool(eligible_today) and not exhausted and plan.get('daily_admission_sha') != admission
+            if eligible_today and not exhausted:
                 plan['daily_admission_sha'] = admission
         if reopen and night_slot in state['completed_slots']:
             # Preserve all prior observations and the shared daily ledger.
@@ -714,9 +749,7 @@ def production_step(state, config, root, reports, now):
             and not config.get('_daily_manifest_ready') and deadline - now >= 60):
         return state, dict(idle, state='WAITING_DAILY_INTAKE'), closing_report
     if not tasks:
-        report = complete_report(state, cycle, current, feedback, now)
-        state['completed_slots'] = (state['completed_slots'] + [slot_id])[-42:]
-        state['last_report'] = report
+        report = _finalize_cycle_report(state, cycle, current, feedback, now)
         return state, dict(idle, state='SLOT_COMPLETE'), report
     if deadline - now < 60:
         report = finish_cycle(state, current, feedback, now)
@@ -746,9 +779,7 @@ def production_step(state, config, root, reports, now):
                 state['daily_stop_reason'] = 'daily_count_or_shared_resource_budget'
             if all(t['role'] != 'current' for t in tasks):
                 cycle['optional_closed'] = True
-                report = complete_report(state, cycle, current, feedback, now)
-                state['completed_slots'] = (state['completed_slots'] + [slot_id])[-42:]
-                state['last_report'] = report
+                report = _finalize_cycle_report(state, cycle, current, feedback, now)
                 return state, dict(idle, state='SLOT_COMPLETE'), report
             return state, dict(idle, state='WAITING_BUDGET'), closing_report
         budget['bytes'] += amount

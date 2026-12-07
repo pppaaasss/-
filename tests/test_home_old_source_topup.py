@@ -59,7 +59,7 @@ class HistoricalTopupTests(DailyControllerTests):
         self.prepare_daily(); self.config['daily_old_source_topup'] = True
         self.add_old('one')
         first, _ = self.step(); self.deliver(first)
-        self.state['native_budget']['candidates'] = 500
+        self.state['native_budget']['candidates'] = 800
         task, _ = self.step()
         self.assertFalse(task.get('tasks'))
 
