@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 
 REPO = 'repos/pppaaasss/-'
 TAG = 'iptv-native-sample-inbox-v1'
@@ -18,6 +19,44 @@ def api(path, method='GET', payload=None):
     result = subprocess.run(command, input=json.dumps(payload).encode() if payload else None,
         capture_output=True, check=True, timeout=45)
     return json.loads(result.stdout) if result.stdout.strip() else None
+
+
+def transfer(release_id, asset_id, target=None):
+    """Retry a single immutable asset. Never retry creation of the inbox."""
+    path = 'releases/assets/' + str(asset_id)
+    partial = target.with_suffix('.part') if target is not None else None
+    for attempt in range(3):
+        try:
+            if target is None:
+                api(path, 'DELETE')
+            else:
+                # Never expose partial bytes to the *.native evidence reader.
+                with partial.open('wb') as output:
+                    subprocess.run(['gh', 'api', REPO+'/'+path,
+                        '-H', 'Accept: application/octet-stream'], stdout=output,
+                        stderr=subprocess.PIPE, check=True, timeout=45)
+                if partial.stat().st_size > MAXIMUM:
+                    raise ValueError('native download exceeds bound')
+                partial.replace(target)
+            return True
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            match = re.search(rb'HTTP (\d{3})\b', exc.stderr or b'')
+            code = int(match[1]) if match else None
+            if code == 404:
+                # A stale listing or a DELETE whose response was lost. A 404
+                # alone is not proof of removal (it can also hide an auth error).
+                current = api(f'releases/{release_id}/assets?per_page=100')
+                if len(current) < 100 and all(a['id'] != asset_id for a in current):
+                    print(f'Native asset {asset_id} no longer in inbox')
+                    return False
+            elif code is not None and code < 500 and code not in (408, 429):
+                raise
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+        finally:
+            if partial is not None:
+                partial.unlink(missing_ok=True)
 
 
 def prepare(directory):
@@ -36,13 +75,8 @@ def prepare(directory):
             continue
         if not 0 < asset['size'] <= MAXIMUM:
             raise ValueError('native asset too large')
-        target = directory/name
-        with target.open('wb') as output:
-            subprocess.run(['gh', 'api', REPO+'/releases/assets/'+str(asset['id']),
-                '-H', 'Accept: application/octet-stream'], stdout=output, check=True, timeout=45)
-        if target.stat().st_size > MAXIMUM:
-            raise ValueError('native download exceeds bound')
-        index[name] = asset['id']
+        if transfer(release['id'], asset['id'], directory/name):
+            index[name] = asset['id']
     (directory/'asset-index.json').write_text(json.dumps(index))
     with open(os.environ['GITHUB_ENV'], 'a') as env:
         env.write(f'IPTV_NATIVE_RELEASE_ID={release["id"]}\nIPTV_NATIVE_INBOX={directory}\n'
@@ -55,9 +89,9 @@ def cleanup(directory):
     index = json.loads((directory/'asset-index.json').read_text())
     processed = directory/'processed.txt'
     if processed.exists():
-        for name in processed.read_text().splitlines():
+        for name in dict.fromkeys(processed.read_text().splitlines()):
             if name in index:
-                api('releases/assets/'+str(index[name]), 'DELETE')
+                transfer(int(os.environ['IPTV_NATIVE_RELEASE_ID']), index[name])
 
 
 if __name__ == '__main__':

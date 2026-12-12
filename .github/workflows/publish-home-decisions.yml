@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   publish:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -66,15 +66,7 @@ jobs:
 
       - name: Ensure native sample decoder
         if: env.IPTV_NATIVE_ASSET_COUNT != '' && env.IPTV_NATIVE_ASSET_COUNT != '0'
-        run: |
-          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            mkdir -p "$RUNNER_TEMP/iptv-ffmpeg-apt/partial"
-            sudo apt-get update -qq
-            sudo apt-get -o Dir::Cache::archives="$RUNNER_TEMP/iptv-ffmpeg-apt" \
-              install -y --no-install-recommends ffmpeg
-          fi
-          ffmpeg -version
-          ffprobe -version
+        run: bash scripts/install_home_media.sh
 
       - name: Schedule and aggregate bounded household measurements
         run: |
