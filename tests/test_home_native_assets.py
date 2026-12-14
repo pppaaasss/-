@@ -46,6 +46,24 @@ class NativeTransferTests(unittest.TestCase):
         return assets.subprocess.CalledProcessError(
             1, ['gh'], stderr=f'gh: failed (HTTP {code})'.encode())
 
+    def test_listing_recovers_after_timeout_and_server_error(self):
+        ok = assets.subprocess.CompletedProcess([], 0, stdout=b'[{"id": 1}]')
+        with patch.object(assets.subprocess, 'run', side_effect=[
+                assets.subprocess.TimeoutExpired('gh', 45), self.error(502), ok]) as run, \
+                patch.object(assets.time, 'sleep'):
+            self.assertEqual(assets.api('releases'), [{'id': 1}])
+            self.assertEqual(run.call_count, 3)
+
+    def test_listing_retry_is_bounded_and_never_replays_mutations(self):
+        for method, status, count in [('GET', 503, 3), ('GET', 403, 1),
+                                      ('POST', 500, 1), ('DELETE', 502, 1)]:
+            with self.subTest(method=method, status=status), \
+                    patch.object(assets.subprocess, 'run', side_effect=self.error(status)) as run, \
+                    patch.object(assets.time, 'sleep'):
+                with self.assertRaises(assets.subprocess.CalledProcessError):
+                    assets.api('releases', method)
+                self.assertEqual(run.call_count, count)
+
     def test_download_retries_visible_asset_without_appending_partial_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / 'sample.native'

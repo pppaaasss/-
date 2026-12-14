@@ -12,13 +12,29 @@ TAG = 'iptv-native-sample-inbox-v1'
 MAXIMUM = 768 * 1024
 
 
+def http_status(exc):
+    match = re.search(rb'HTTP (\d{3})\b', exc.stderr or b'')
+    return int(match[1]) if match else None
+
+
+def retryable(code):
+    return code is None or code in (408, 429) or code >= 500
+
+
 def api(path, method='GET', payload=None):
     command = ['gh', 'api', REPO+'/'+path, '--method', method]
     if payload is not None:
         command += ['--input', '-']
-    result = subprocess.run(command, input=json.dumps(payload).encode() if payload else None,
-        capture_output=True, check=True, timeout=45)
-    return json.loads(result.stdout) if result.stdout.strip() else None
+    # Listing is read-only. Mutations have their own reconciliation rules.
+    for attempt in range(3):
+        try:
+            result = subprocess.run(command, input=json.dumps(payload).encode() if payload else None,
+                capture_output=True, check=True, timeout=45)
+            return json.loads(result.stdout) if result.stdout.strip() else None
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            if method != 'GET' or attempt == 2 or not retryable(http_status(exc)):
+                raise
+            time.sleep(2 ** attempt)
 
 
 def transfer(release_id, asset_id, target=None):
@@ -40,8 +56,7 @@ def transfer(release_id, asset_id, target=None):
                 partial.replace(target)
             return True
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-            match = re.search(rb'HTTP (\d{3})\b', exc.stderr or b'')
-            code = int(match[1]) if match else None
+            code = http_status(exc)
             if code == 404:
                 # A stale listing or a DELETE whose response was lost. A 404
                 # alone is not proof of removal (it can also hide an auth error).
@@ -49,7 +64,7 @@ def transfer(release_id, asset_id, target=None):
                 if len(current) < 100 and all(a['id'] != asset_id for a in current):
                     print(f'Native asset {asset_id} no longer in inbox')
                     return False
-            elif code is not None and code < 500 and code not in (408, 429):
+            elif not retryable(code):
                 raise
             if attempt == 2:
                 raise

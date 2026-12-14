@@ -8,15 +8,16 @@ on:
     types: [home-observations-ready]
   workflow_dispatch:
   schedule:
-    # Report polling only: this does not start any home stream probes.
-    - cron: '*/15 * * * *'
+    # UTC. Keep 15-minute fallback polls in all three household windows.
+    # Outside them, poll hourly for late uploads. Router events remain immediate.
+    - cron: '*/15 0-2,5-7,12-14,18-23 * * *'
+    - cron: '15 3-4,8-11,15-17 * * *'
     # 02:25 and 13:25 Beijing time, after the two AC86U checks.
     - cron: '25 18 * * *'
     - cron: '25 5 * * *'
 
 permissions:
   contents: write
-  pull-requests: write
 
 concurrency:
   group: production-publish-lock
@@ -28,9 +29,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out master after obtaining the lock
+        id: checkout
+        uses: actions/checkout@v5
+        continue-on-error: true
         with:
-          # Resolve master after obtaining the lock, not the queued event SHA.
+          ref: master
+          fetch-depth: 1
+
+      - name: Retry checkout once, before any household writes
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@v5
+        with:
           ref: master
           fetch-depth: 1
 
@@ -42,8 +52,7 @@ jobs:
 
       - name: Run offline home publication gates
         run: |
-          python3 -m unittest tests.test_home_publish -v
-          python3 -m unittest tests.test_home_first_contract tests.test_home_decision -v
+          python3 -m unittest tests.test_home_publish tests.test_home_first_contract tests.test_home_decision tests.test_home_native_assets
 
       - name: Prepare temporary native media inbox
         env:
@@ -58,7 +67,7 @@ jobs:
 
       - name: Restore native decoder packages
         if: env.IPTV_NATIVE_ASSET_COUNT != '' && env.IPTV_NATIVE_ASSET_COUNT != '0'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           # apt's lock/partial entries are root-only; cache readable packages.
           path: ${{ runner.temp }}/iptv-ffmpeg-apt/*.deb
@@ -73,6 +82,7 @@ jobs:
           bash scripts/run_home_thin_control.sh /tmp/home-reports /tmp/home-control
 
       - name: Remove durably ingested temporary media samples
+        if: env.IPTV_NATIVE_ASSET_COUNT != '' && env.IPTV_NATIVE_ASSET_COUNT != '0'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/home_native_assets.py cleanup
@@ -84,60 +94,14 @@ jobs:
             --config config/home-publisher.json \
             --inspect-shadow
 
-      - name: Validate the one-snapshot output scope
+      - name: Verify master checkout stayed unchanged
         run: |
-          rm -rf scripts/__pycache__ router/ac86u/__pycache__ tests/__pycache__
-          allowed='^(tv-easy\.m3u|tv\.m3u|tv-all\.m3u|tv-core\.m3u|home-publish/latest\.json|harvest/home-candidates\.json)$'
-          bad="$(git status --porcelain | awk '{print $2}' | grep -Ev "$allowed" || true)"
-          test -z "$bad" || { echo 'Unexpected modified paths:'; echo "$bad"; exit 1; }
-          python3 - <<'PY'
+          git diff --exit-code --quiet HEAD --
+          test -z "$(git status --porcelain --untracked-files=all)"
+          python3 - <<'PYLIST'
           from pathlib import Path
           for name in ('tv-easy.m3u', 'tv.m3u', 'tv-all.m3u', 'tv-core.m3u'):
               lines = Path(name).read_text(encoding='utf-8').splitlines()
               assert lines and lines[0].startswith('#EXTM3U'), name
               assert any(line.startswith('#EXTINF') for line in lines), name
-          PY
-          git diff --check
-
-      - name: Commit one atomic home publication
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if test -z "$(git status --porcelain -- tv-easy.m3u tv.m3u tv-all.m3u tv-core.m3u home-publish/latest.json harvest/home-candidates.json)"; then
-            echo 'No new actionable home report'
-            exit 0
-          fi
-          test -f home-publish/latest.json
-          git fetch origin master
-          base_sha="$(git rev-parse origin/master)"
-          test "$base_sha" = "$(git rev-parse HEAD)" || {
-            echo 'master moved during home publication; refusing a stale update'
-            exit 1
-          }
-          git add tv-easy.m3u tv.m3u tv-all.m3u tv-core.m3u home-publish/latest.json harvest/home-candidates.json
-          bad="$(git diff --cached --name-only | grep -Ev '^(tv-easy\.m3u|tv\.m3u|tv-all\.m3u|tv-core\.m3u|home-publish/latest\.json|harvest/home-candidates\.json)$' || true)"
-          test -z "$bad" || { echo 'Unexpected staged paths:'; echo "$bad"; exit 1; }
-          count="$(python3 - <<'PY'
-          import json
-          print(json.load(open('home-publish/latest.json', encoding='utf-8'))['replacement_count'])
-          PY
-          )"
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+pppaaasss@users.noreply.github.com'
-          git commit -m "Publish home-qualified IPTV decisions (${count} routes)"
-          branch="automation/home-publish-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          git push origin "HEAD:refs/heads/$branch"
-          pr="$(gh pr create \
-            --base master \
-            --head "$branch" \
-            --title "Publish home-qualified IPTV decisions (${count} routes)" \
-            --body 'Automated publication from one validated AC86U report. Exact reported routes only.')"
-          git fetch origin master
-          test "$(git rev-parse origin/master)" = "$base_sha" || {
-            gh pr close "$pr" --comment 'master moved after validation; the next home report must bind to the new playlist.'
-            exit 1
-          }
-          gh pr merge "$pr" \
-            --squash \
-            --delete-branch \
-            --match-head-commit "$(git rev-parse HEAD)"
+          PYLIST
