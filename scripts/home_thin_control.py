@@ -504,6 +504,11 @@ def next_tasks(state, cycle, config, current, feedback, now):
         return pending[:config['routes_per_batch']]
     rows, circuit, _ = current_view(state, cycle, feedback)
     bad = {row['channel_key'] for row in rows if row['status'] == 'BAD'}
+    if (not circuit and not cycle.get('optional_closed') and cycle['kind'] == KINDS[2]
+            and config.get('peak_backup_limit') and not optional_window(config, cycle['kind'])):
+        from scripts.home_aptv import peak_checks
+        return [task_row(cycle, row['channel_key'], row['url'], 'backup')
+                for row in peak_checks(state, cycle, config, current, feedback, now, bad)]
     if (circuit or not optional_window(config, cycle['kind'])
             or (cycle['kind'] == KINDS[1] and not draining) or cycle.get('optional_closed')):
         return []
@@ -737,6 +742,9 @@ def production_step(state, config, root, reports, now):
     if cycle.get('outstanding'):
         task = state['batches'][cycle['outstanding']]
         permitted = optional_window(config, kind) or all(t['role'] == 'current' for t in task['tasks'])
+        if kind == KINDS[2] and config.get('peak_backup_limit') and all(
+                t['role'] == 'backup' for t in task['tasks']):
+            permitted = len(task['tasks']) <= min(4, config['peak_backup_limit'])
         if now < epoch(task['expires_utc']) and permitted:
             return state, task, closing_report
         # Apply a narrower schedule immediately. Preserve the batch history so
@@ -882,6 +890,9 @@ def main():
         from scripts.home_native_evidence import prepare_assets
         native_done = prepare_assets(state, os.environ['IPTV_NATIVE_INBOX'], args.reports, time.time())
     now = time.time()
+    if config.get('peak_backup_limit') and slot(now) and slot(now)[0] == KINDS[2]:
+        from scripts.home_aptv import shortlist
+        config['_peak_shortlist'] = shortlist(args.control)
     state, task, report = step(state, config, args.repo_root, args.reports, now)
     compact_state(state, now)
     compact_json(state_path, state)
@@ -904,6 +915,9 @@ def main():
         if destination.exists() and destination.read_bytes() != raw:
             raise RuntimeError('derived report changed')
         destination.write_bytes(raw)
+    if config.get('aptv_backups') and state.get('migration_complete'):
+        from scripts.home_aptv import write_lists
+        write_lists(args.repo_root, args.control, state, args.reports, now)
     print('HOME_CLOUD', task.get('state', 'WAITING_MEASUREMENTS'), 'history_migrated=' + str(state['migration_complete']))
 
 

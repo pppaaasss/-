@@ -1,9 +1,37 @@
-"""Select historical routes for the shared daily 500-route measurement budget."""
-from collections import Counter
+"""Select historical routes for the shared daily measurement budget."""
+from collections import Counter, defaultdict
 
+from router.ac86u.home_decision import backup_sort_key
+from router.ac86u.thin_contract import epoch
 from router.ac86u.home_contract import make_candidate
 from router.ac86u.regional_channels import CHANNELS, route_equivalence_key
 from scripts.home_test_campaign import safe_url, initial_host
+
+
+def continuity_order(archive, current, now):
+    """Revisit up to two recent, independent backups per core channel on the next day."""
+    by_channel = defaultdict(list)
+    for row in archive.values():
+        key = row['channel_key']
+        if (key not in current or row.get('qualification') != 'QUALIFIED'
+                or row.get('requires_home_reverification') or row.get('last_recheck_result')
+                or row.get('request_options') or not safe_url(row['url'])
+                or row.get('verification', {}).get('headroom_ratio', 0) < 1.5
+                or not row.get('last_verified_utc')
+                or not 0 <= now - epoch(row['last_verified_utc']) < 48 * 3600):
+            continue
+        by_channel[key].append(row)
+    priority = {}
+    for key, rows in by_channel.items():
+        hosts = {initial_host(current[key].url)}
+        for row in sorted(rows, key=backup_sort_key):
+            host = initial_host(row['url'])
+            if host not in hosts:
+                priority[row['candidate_id']] = len(hosts) - 1
+                hosts.add(host)
+            if len(hosts) == 3:
+                break
+    return priority
 
 
 def historical_candidates(state, current, feedback, now, limit):
@@ -41,7 +69,7 @@ def historical_candidates(state, current, feedback, now, limit):
         for row in today_rows if row.get('channel_key') in CHANNELS and row.get('url')}
     candidates = []
     for row in pool.values():
-        if (row['url'] in measured_today | reserved or now < row.get('retry_after_epoch', 0)
+        if (row['url'] in measured_today or row['url'] in reserved or now < row.get('retry_after_epoch', 0)
                 or (row['channel_key'] in CHANNELS and
                     route_equivalence_key(row['channel_key'], row['url']) in regional_reserved)
                 or len(owners[row['url']]) != 1
@@ -50,8 +78,11 @@ def historical_candidates(state, current, feedback, now, limit):
         candidate = make_candidate(dict(name=row.get('name') or row['channel_key'],
             channel_key=row['channel_key'], url=row['url'], sources=['historical-household-record']))
         candidates.append((row.get('last_checked_utc', ''), candidate))
-    # Oldest observations first, with host rotation inside each dispatch batch.
-    candidates.sort(key=lambda item: (item[0], item[1]['candidate_id']))
+    # Priority changes order only. Every route still passes the same veto, budget
+    # and same-day checks, and no extra candidate slot is created.
+    priority = continuity_order(state.get('archive', {}), current, now)
+    candidates.sort(key=lambda item: (priority.get(item[1]['candidate_id'], 2),
+                                      item[0], item[1]['candidate_id']))
     hosts, selected = Counter(), []
     selected_regional = set()
     while candidates and len(selected) < limit:
@@ -69,6 +100,5 @@ def historical_candidates(state, current, feedback, now, limit):
 
 
 def datetime_day_from_text(value):
-    from router.ac86u.thin_contract import epoch
     from scripts.home_thin_control import datetime_day
     return datetime_day(epoch(value))
