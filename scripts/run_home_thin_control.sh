@@ -59,6 +59,9 @@ fi
 # Reports first, then state/tasks. If interrupted, the next pass regenerates
 # the same report from immutable observations before advancing control state.
 git -C "$iptv_control" add -- state.json status.json tasks
+if test -f "$iptv_control/aptv/stability.json"; then
+  git -C "$iptv_control" add -- aptv/backup-1.m3u aptv/backup-2.m3u aptv/remote.m3u aptv/stability.json
+fi
 if test -d "$iptv_control/temporary-tests"; then
   git -C "$iptv_control" add -- temporary-tests
 fi
