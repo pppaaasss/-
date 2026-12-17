@@ -153,7 +153,9 @@ def peak_checks(state, cycle, config, current, feedback, now, bad):
         return []
     check = allowed(state, current, feedback)
     options = []
-    for identity, stats in config.get('_peak_shortlist', {}).items():
+    for identity, stats in config.get('_backup_shortlist', {}).items():
+        if stats['position'] != 1:
+            continue
         row = state['archive'].get(identity)
         if not row or row['channel_key'] not in current:
             continue
@@ -180,8 +182,8 @@ def shortlist(control):
         data = json.loads(path.read_bytes())
         if data['schema'] != 'home-stability/v1':
             return {}
-        return {row['candidate_id']: row for entry in data['channels'].values()
-                for row in entry['backups'][:1] if type(row['peak_good']) is int
+        return {row['candidate_id']: dict(row, position=i) for entry in data['channels'].values()
+                for i, row in enumerate(entry['backups'][:2], 1) if type(row['peak_good']) is int
                 and isinstance(row['expires_utc'], str)}
     except (OSError, ValueError, KeyError, AttributeError, TypeError):
         print('::warning::Skipping unreadable backup shortlist')

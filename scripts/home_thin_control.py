@@ -513,12 +513,25 @@ def next_tasks(state, cycle, config, current, feedback, now):
             or (cycle['kind'] == KINDS[1] and not draining) or cycle.get('optional_closed')):
         return []
     check = allowed(state, current, feedback)
-    candidates_ordered = sorted(state['queue'].values(), key=lambda r:(r['channel_key'] not in bad, r['candidate_id']))
+    budget = state.get('native_budget', {})
+    used = budget.get('candidates', 0) if budget.get('day') == cycle['slot'][:8] else 0
+    limit = min(config['routes_per_batch'], max(0, config['daily_candidates'] - used))
+    topup = (config.get('daily_old_source_topup') and config.get('daily_verified_intake')
+             and config.get('_daily_manifest_ready') and cycle['kind'] == KINDS[0]
+             and not cycle.get('discovery_closed') and not config.get('_skip_regular_candidates'))
+    if topup and config.get('continuity_limit') and config.get('_backup_shortlist'):
+        from scripts.home_old_source_topup import expiring_backups
+        renewals = expiring_backups(state, config, current, feedback, now, limit)
+        if renewals:
+            return [dict(task_row(cycle, old['channel_key'], old['url'], 'candidate'),
+                         measurement_origin='historical_recheck', continuity_recheck=True)
+                    for old in renewals]
     if config.get('daily_verified_intake'):
         from scripts.daily_home_intake import order_daily_candidates
-        candidates_ordered = order_daily_candidates(state, config.get('_daily_ids', []),
-            min(config['routes_per_batch'], max(0, config['daily_candidates'] - (state.get('native_budget', {}).get('candidates', 0) if state.get('native_budget', {}).get('day') == cycle['slot'][:8] else 0))))
-    # Unseen candidates take priority over archived backup rechecks in a sweep.
+        candidates_ordered = order_daily_candidates(state, config.get('_daily_ids', []), limit)
+    else:
+        candidates_ordered = sorted(state['queue'].values(), key=lambda r:(r['channel_key'] not in bad, r['candidate_id']))
+    # Unseen candidates take priority over ordinary historical top-ups.
     # Accepted results leave the durable queue, including failures and UNKNOWN.
     if draining and not cycle.get('discovery_closed') and not config.get('_skip_regular_candidates'):
         for candidate in candidates_ordered:
@@ -528,14 +541,8 @@ def next_tasks(state, cycle, config, current, feedback, now):
                     return pending
         if pending:
             return pending
-    if (config.get('daily_old_source_topup') and config.get('daily_verified_intake')
-            and config.get('_daily_manifest_ready')
-            and cycle['kind'] == KINDS[0] and not cycle.get('discovery_closed')
-            and not config.get('_skip_regular_candidates')):
+    if topup:
         from scripts.home_old_source_topup import historical_candidates
-        budget = state.get('native_budget', {})
-        used = budget.get('candidates', 0) if budget.get('day') == cycle['slot'][:8] else 0
-        limit = min(config['routes_per_batch'], max(0, config['daily_candidates'] - used))
         for old in historical_candidates(state, current, feedback, now, limit):
             pending.append(dict(task_row(cycle, old['channel_key'], old['url'], 'candidate'),
                                 measurement_origin='historical_recheck'))
@@ -871,6 +878,9 @@ def status_snapshot(state, task, config, now):
     if config.get('daily_verified_intake'):
         from scripts.daily_home_intake import daily_progress
         status['daily_candidates'] = daily_progress(state, task, now)
+        status['daily_candidates']['continuity_reserved'] = sum(
+            1 for batch in state['batches'].values() if datetime_day(epoch(batch['created_utc'])) == datetime_day(now)
+            for row in batch['tasks'] if row.get('continuity_recheck'))
         # Compatibility for existing consumers of the historical field name.
         status['daily_800'] = status['daily_candidates']
     return status
@@ -890,9 +900,9 @@ def main():
         from scripts.home_native_evidence import prepare_assets
         native_done = prepare_assets(state, os.environ['IPTV_NATIVE_INBOX'], args.reports, time.time())
     now = time.time()
-    if config.get('peak_backup_limit') and slot(now) and slot(now)[0] == KINDS[2]:
+    if config.get('aptv_backups') and slot(now):
         from scripts.home_aptv import shortlist
-        config['_peak_shortlist'] = shortlist(args.control)
+        config['_backup_shortlist'] = shortlist(args.control)
     state, task, report = step(state, config, args.repo_root, args.reports, now)
     compact_state(state, now)
     compact_json(state_path, state)

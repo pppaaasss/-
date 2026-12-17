@@ -1,13 +1,12 @@
 import copy
 import json
-from pathlib import Path
 import unittest
 
 from router.ac86u.home_contract import candidate_id, url_sha256
 from router.ac86u.home_decision import probe_verification
 from router.ac86u.thin_contract import timestamp, epoch, encode
 from scripts import home_aptv as aptv, home_thin_control as cloud
-from scripts.home_old_source_topup import historical_candidates
+from scripts.home_old_source_topup import expiring_backups
 from scripts.home_stability import summarize, DAY, load_history
 from tests.test_home_thin import ThinFixture, measured
 
@@ -115,19 +114,30 @@ class Backups(ThinFixture):
         self.assertFalse(aptv.shortlist(self.control))
         self.assertEqual(b'#EXTM3U\n', (self.control/'aptv/remote.m3u').read_bytes())
 
-    def test_recent_backup_rotates_before_oldest_without_same_day_duplicate(self):
-        recent = self.add('a.example.com', age=DAY)
-        old = self.add('b.example.com', age=50*DAY)
-        rows = historical_candidates(self.state, self.current, self.feedback, self.now, 1)
-        self.assertEqual(recent['url'], rows[0]['url'])
-        self.state['tested'][recent['candidate_id']] = dict(result=recent, last_checked_utc=timestamp(self.now))
-        rows = historical_candidates(self.state, self.current, self.feedback, self.now, 1)
-        self.assertEqual(old['url'], rows[0]['url'])
+    def test_continuity_is_capped_deduplicated_and_only_for_expiring_backups(self):
+        self.now = epoch('2026-09-15T00:05:00Z')
+        expiring = self.add('a.example.com', age=DAY)
+        self.add('b.example.com', age=5000)
+        self.add('c.example.com', age=50*DAY)
+        aptv.write_lists(self.root, self.control, self.state, self.reports, self.now)
+        self.config['_backup_shortlist'] = aptv.shortlist(self.control)
+
+        def renew():
+            return expiring_backups(self.state, self.config, self.current, self.feedback, self.now, 4)
+
+        self.assertEqual([expiring['url']], [row['url'] for row in renew()])
+        self.config['continuity_limit'] = 1000
+        self.state['batches']['test'] = dict(created_utc=timestamp(self.now),
+            tasks=[dict(url='http://another.example.com/1', continuity_recheck=True)]*80)
+        self.assertEqual([], renew())
+        self.state['batches'].clear()
+        self.state['tested'][expiring['candidate_id']] = dict(result=expiring, last_checked_utc=timestamp(self.now))
+        self.assertEqual([], renew())
 
     def prepare_peak(self):
         row = self.add('a.example.com')
         aptv.write_lists(self.root, self.control, self.state, self.reports, self.now)
-        self.config['_peak_shortlist'] = aptv.shortlist(self.control)
+        self.config['_backup_shortlist'] = aptv.shortlist(self.control)
         task, _ = self.step()
         self.assertEqual({'current'}, {r['role'] for r in task['tasks']})
         self.deliver(task)
@@ -143,7 +153,7 @@ class Backups(ThinFixture):
         self.assertEqual('SLOT_COMPLETE', idle['state'])
         self.assertFalse(report['candidate_results'])
 
-    def test_peak_veto_after_export_and_shared_budget(self):
+    def test_peak_obeys_shared_budget(self):
         self.prepare_peak()
         self.config['daily_bytes'] = 64 * 1024 * 1024
         idle, _ = self.step()
@@ -166,3 +176,35 @@ class Backups(ThinFixture):
         route = ('cctv1', row['url'])
         self.assertEqual(1, len(load_history(self.reports/'inbox', self.probe, self.now, {route})[route]))
         self.assertEqual(1, self.build()[1]['CCTV-1']['backups'][0]['peak_good'])
+
+    def test_continuity_uses_remaining_budget_then_releases_places(self):
+        self.now = epoch('2026-09-15T00:05:00Z')
+        self.add('a.example.com', age=DAY)
+        self.add('b.example.com', key='cctv2', age=DAY)
+        aptv.write_lists(self.root, self.control, self.state, self.reports, self.now)
+        task, _ = self.step()
+        self.deliver(task)
+        cloud.ingest(self.state, self.reports, self.now)
+        cycle = self.state['cycle']
+        self.config.update(_backup_shortlist=aptv.shortlist(self.control),
+                           daily_verified_intake=True, _daily_manifest_ready=True,
+                           _daily_ids=list(self.state['queue']))
+        self.state['native_budget']['candidates'] = self.config['daily_candidates'] - 1
+        def pending():
+            return cloud.next_tasks(self.state, cycle, self.config, self.current, self.feedback, self.now)
+        rows = pending()
+        self.assertEqual(1, len(rows))
+        self.assertTrue(rows[0]['continuity_recheck'])
+        self.assertEqual('candidate', rows[0]['role'])
+        self.config['continuity_limit'] = 0
+        self.assertNotIn('continuity_recheck', pending()[0])
+        self.state['native_budget']['candidates'] += 1
+        self.assertEqual([], pending())
+
+    def test_peak_veto_changed_and_wrong_file_cannot_start_probe(self):
+        row = self.prepare_peak()
+        self.feedback.write_text(json.dumps({'bad': {'cctv1': [row['url']]}}))
+        self.assertEqual([], aptv.peak_checks(self.state, self.state['cycle'], self.config,
+                                              self.current, self.feedback, self.now, set()))
+        (self.control / 'aptv/stability.json').write_text('{')
+        self.assertEqual({}, aptv.shortlist(self.control))
