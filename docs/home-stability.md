@@ -2,16 +2,16 @@
 
 ## 在 APTV 中使用
 
-现有主订阅继续使用。下列地址是可选的补充，保存在 home-control 分支。
+家里继续用原来的地址，刷新一次即可。下面两个地址都完整保留主台单的频道、顺序和节目单。每次家庭采集更新时，两份台单都只写入主源，不追加备用分组或同名频道。
 
-- 只有一个配置时，先记下原链接，在现有配置里把链接改为 https://raw.githubusercontent.com/pppaaasss/-/home-control/aptv/tv.m3u 。沿用完整 tv.m3u 的频道顺序和节目单，在末尾追加“备用 1”“备用 2”。保留分组显示，保存并刷新后就能手动选台。每次家庭采集流程运行时重新生成，若评分失败或没有合格备用，仍保留完整主台单。需要恢复时填回原链接。
-- 单配置还可试用同名版 https://raw.githubusercontent.com/pppaaasss/-/home-control/aptv/lines.m3u 。同台的主源、备用 1、备用 2 依次相邻，沿用相同的台名、分组和节目单标识。普通订阅可能显示为连续的几个同名频道。若右侧只有一条线路，可在频道列表中选下一个同名台，也可以把链接末尾换回 tv.m3u。APTV [聚合配置说明](https://docs.aptvapp.com/config/ju-he-pei-zhi)明确说明了聚合配置的同名合并，普通订阅的显示方式需要在电视上确认。
-- 能添加第二个配置时，也可以单独添加备用台单 https://raw.githubusercontent.com/pppaaasss/-/home-control/aptv/remote.m3u 。这份仅含备用台。
-- 如当前版本支持聚合配置，可以改用两份同名台单。按原主订阅、备用 1、备用 2 的顺序聚合。不要把带编号的普通配置再加进聚合。播放时用备选线路栏选择，实际操作以本机 APTV 版本为准。播放器本地的故障切换取决于配置，不会回写主订阅。
-  - https://raw.githubusercontent.com/pppaaasss/-/home-control/aptv/backup-1.m3u
-  - https://raw.githubusercontent.com/pppaaasss/-/home-control/aptv/backup-2.m3u
-- 备用台单随家庭结果变化。建议开启配置自动刷新，手动换主源或发现旧地址时刷新配置。GitHub 缓存和电视本地缓存都可能延迟。取消时切回原配置即可。
-- 参考 [APTV tvOS 版本记录](https://apps.apple.com/us/app/aptv/id1630403500?platform=tv) 和 [APTV 使用说明](https://aptv.app/support)。
+- https://raw.githubusercontent.com/pppaaasss/-/home-control/aptv/tv.m3u
+- https://raw.githubusercontent.com/pppaaasss/-/home-control/aptv/lines.m3u
+
+后台继续检测并单独保存备用源。家庭普通订阅不提供台内切换。APTV [聚合配置说明](https://docs.aptvapp.com/config/ju-he-pei-zhi)介绍了同名合并，普通订阅没有这一保证。以下文件仅供单独维护，家庭电视无需添加。
+
+- 第一备用 https://raw.githubusercontent.com/pppaaasss/-/home-control/aptv/backup-1.m3u
+- 第二备用 https://raw.githubusercontent.com/pppaaasss/-/home-control/aptv/backup-2.m3u
+- 带编号的备用清单 https://raw.githubusercontent.com/pppaaasss/-/home-control/aptv/remote.m3u
 
 ## 如何选择
 

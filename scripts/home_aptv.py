@@ -120,43 +120,6 @@ def render(root, state, reports, now):
     return {k: ('\n'.join(v) + '\n').encode() for k, v in lists.items()}, channels
 
 
-def single_subscription(primary, remote):
-    """Keep the full lineup and its EPG header, then append numbered backups."""
-    header, separator, entries = remote.partition(b'\n')
-    if header != b'#EXTM3U' or not separator:
-        raise ValueError('invalid backup playlist header')
-    if not entries:
-        return primary
-    return primary + (b'' if primary.endswith(b'\n') else b'\n') + entries
-
-
-def same_name_subscription(primary, first, second):
-    """Place verified alternatives next to the primary with identical EXTINF metadata."""
-    from scripts.build_home_candidate_manifest import playlist_entries
-
-    alternatives = defaultdict(list)
-    for playlist in (first, second):
-        for name, url in playlist_entries(playlist):
-            alternatives[name].append(url.encode())
-    if not alternatives:
-        return primary
-
-    output = []
-    label = None
-    for line in primary.splitlines(keepends=True):
-        output.append(line)
-        if line.startswith(b'#EXTINF:'):
-            label = line
-        elif label and line.strip() and not line.lstrip().startswith(b'#'):
-            name = label.decode().rsplit(',', 1)[-1].strip()
-            for url in alternatives.pop(name, []):
-                if not output[-1].endswith(b'\n'):
-                    output.append(b'\n')
-                output.extend((label, url + b'\n'))
-            label = None
-    return b''.join(output)
-
-
 def write_lists(root, control, state, reports, now):
     target = control / 'aptv'
     if target.is_symlink():
@@ -168,10 +131,9 @@ def write_lists(root, control, state, reports, now):
         print('::warning::APTV backups unavailable:', type(error).__name__, file_name(error))
         lists = {name: HEADER.encode() for name in FILES}
         channels = {}
-    # Keep all primary channels even if ranking failed or every backup expired.
+    # Both existing household URLs must stay primary-only on every refresh.
     primary = (root / 'tv.m3u').read_bytes()
-    lists['tv.m3u'] = single_subscription(primary, lists['remote.m3u'])
-    lists['lines.m3u'] = same_name_subscription(primary, lists['backup-1.m3u'], lists['backup-2.m3u'])
+    lists['tv.m3u'] = lists['lines.m3u'] = primary
     for name, data in lists.items():
         atomic_bytes(target / name, data)
     atomic_json(target / 'stability.json', dict(schema='home-stability/v1', window_days=30,
