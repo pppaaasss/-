@@ -123,6 +123,30 @@ class Backups(ThinFixture):
         self.now += 36*3600
         aptv.write_lists(self.root, self.control, self.state, self.reports, self.now)
         self.assertEqual(full, (self.control/'aptv/tv.m3u').read_bytes())
+        self.assertEqual(full, (self.control/'aptv/lines.m3u').read_bytes())
+
+    def test_same_name_routes_match_primary_metadata_and_stay_adjacent(self):
+        self.add('a.example.com')
+        self.add('b.example.com')
+        self.add('stale.example.com', age=36*3600)
+        label = b'#EXTINF:-1 tvg-name="CCTV1" tvg-id="1" group-title="Main",CCTV-1\n'
+        full = self.formal.replace(b'#EXTINF:-1,CCTV-1\n', label)
+        (self.root/'tv.m3u').write_bytes(full)
+        aptv.write_lists(self.root, self.control, self.state, self.reports, self.now)
+        target = self.control/'aptv'
+        routes = [(target / f'backup-{i}.m3u').read_bytes().splitlines()[-1] for i in (1, 2)]
+        insertion = b''.join(label + url + b'\n' for url in routes)
+        expected = full.replace(b'#EXTINF:-1,CCTV-2', insertion + b'#EXTINF:-1,CCTV-2')
+        self.assertEqual(expected, (target/'lines.m3u').read_bytes())
+        self.assertEqual(full, (self.root/'tv.m3u').read_bytes())
+        self.assertIn('备用1'.encode(), (target/'tv.m3u').read_bytes())
+
+    def test_same_name_exact_match_plus_and_last_line_without_newline(self):
+        header = b'#EXTM3U\n'
+        label = b'#EXTINF:-1,CCTV-5+\n'
+        full = header + b'#EXTINF:-1,CCTV-5\nhttps://main.example/5\n' + label + b'https://main.example/plus'
+        backup = label + b'https://backup.example/plus\n'
+        self.assertEqual(full + b'\n' + backup, aptv.same_name_subscription(full, header+backup, header))
 
     def test_archive_expiry_and_bad_history_do_not_freeze_collector(self):
         self.add('a.example.com')
@@ -135,6 +159,7 @@ class Backups(ThinFixture):
         self.assertFalse(aptv.shortlist(self.control))
         self.assertEqual(b'#EXTM3U\n', (self.control/'aptv/remote.m3u').read_bytes())
         self.assertEqual(self.formal, (self.control/'aptv/tv.m3u').read_bytes())
+        self.assertEqual(self.formal, (self.control/'aptv/lines.m3u').read_bytes())
 
     def test_continuity_is_capped_deduplicated_and_only_for_expiring_backups(self):
         self.now = epoch('2026-09-15T00:05:00Z')
