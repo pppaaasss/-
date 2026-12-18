@@ -103,7 +103,7 @@ class Backups(ThinFixture):
         options[1][1]['score'] = 78
         self.assertEqual(a, aptv.choose(options, 'other')[0][0])
 
-    def test_single_subscription_preserves_full_playlist_and_appends_fresh_backups(self):
+    def test_household_urls_keep_only_the_full_primary_even_with_two_backups(self):
         full = self.formal.replace(b'#EXTM3U', b'#EXTM3U x-tvg-url="https://example.org/epg"')
         full += b'#EXTINF:-1,Extra\nhttps://example.org/extra'
         (self.root/'tv.m3u').write_bytes(full)
@@ -111,42 +111,34 @@ class Backups(ThinFixture):
         self.add('b.example.com')
         self.add('expired.example.com', age=36*3600)
         aptv.write_lists(self.root, self.control, self.state, self.reports, self.now)
-        combined = (self.control/'aptv/tv.m3u').read_bytes()
-        backups = (self.control/'aptv/remote.m3u').read_bytes()
-        self.assertEqual(full + b'\n' + backups.split(b'\n', 1)[1], combined)
-        self.assertEqual(1, combined.count(b'#EXTM3U'))
-        self.assertEqual(5, combined.count(b'#EXTINF'))
-        self.assertNotIn(b'expired.example.com', combined)
+        target = self.control/'aptv'
+        for name in ('tv.m3u', 'lines.m3u'):
+            self.assertEqual(full, (target/name).read_bytes())
+        backups = (target/'remote.m3u').read_bytes()
+        self.assertEqual(2, backups.count(b'#EXTINF'))
+        self.assertNotIn(b'expired.example.com', backups)
         for i in (1, 2):
-            self.assertIn(f'group-title="备用 {i}",CCTV-1 备用{i}'.encode(), combined)
+            self.assertIn(f'group-title="备用 {i}",CCTV-1 备用{i}'.encode(), backups)
+            self.assertEqual(1, (target/f'backup-{i}.m3u').read_bytes().count(b'#EXTINF'))
+        self.assertEqual(2, len(aptv.shortlist(self.control)))
         self.assertEqual(full, (self.root/'tv.m3u').read_bytes())
         self.now += 36*3600
         aptv.write_lists(self.root, self.control, self.state, self.reports, self.now)
-        self.assertEqual(full, (self.control/'aptv/tv.m3u').read_bytes())
-        self.assertEqual(full, (self.control/'aptv/lines.m3u').read_bytes())
+        self.assertFalse(aptv.shortlist(self.control))
+        for name in ('tv.m3u', 'lines.m3u'):
+            self.assertEqual(full, (target/name).read_bytes())
 
-    def test_same_name_routes_match_primary_metadata_and_stay_adjacent(self):
-        self.add('a.example.com')
-        self.add('b.example.com')
-        self.add('stale.example.com', age=36*3600)
-        label = b'#EXTINF:-1 tvg-name="CCTV1" tvg-id="1" group-title="Main",CCTV-1\n'
-        full = self.formal.replace(b'#EXTINF:-1,CCTV-1\n', label)
-        (self.root/'tv.m3u').write_bytes(full)
-        aptv.write_lists(self.root, self.control, self.state, self.reports, self.now)
+    def test_refresh_clears_previous_grouped_and_same_name_backups(self):
         target = self.control/'aptv'
-        routes = [(target / f'backup-{i}.m3u').read_bytes().splitlines()[-1] for i in (1, 2)]
-        insertion = b''.join(label + url + b'\n' for url in routes)
-        expected = full.replace(b'#EXTINF:-1,CCTV-2', insertion + b'#EXTINF:-1,CCTV-2')
-        self.assertEqual(expected, (target/'lines.m3u').read_bytes())
-        self.assertEqual(full, (self.root/'tv.m3u').read_bytes())
-        self.assertIn('备用1'.encode(), (target/'tv.m3u').read_bytes())
-
-    def test_same_name_exact_match_plus_and_last_line_without_newline(self):
-        header = b'#EXTM3U\n'
-        label = b'#EXTINF:-1,CCTV-5+\n'
-        full = header + b'#EXTINF:-1,CCTV-5\nhttps://main.example/5\n' + label + b'https://main.example/plus'
-        backup = label + b'https://backup.example/plus\n'
-        self.assertEqual(full + b'\n' + backup, aptv.same_name_subscription(full, header+backup, header))
+        target.mkdir(parents=True)
+        row = self.add('a.example.com')
+        for name, label in [('tv.m3u', 'CCTV-1 备用1'), ('lines.m3u', 'CCTV-1')]:
+            old = f"#EXTINF:-1,{label}\n{row['url']}\n".encode()
+            (target/name).write_bytes(self.formal + old)
+        aptv.write_lists(self.root, self.control, self.state, self.reports, self.now)
+        for name in ('tv.m3u', 'lines.m3u'):
+            self.assertEqual(self.formal, (target/name).read_bytes())
+        self.assertIn(row['url'], (target/'backup-1.m3u').read_text())
 
     def test_archive_expiry_and_bad_history_do_not_freeze_collector(self):
         self.add('a.example.com')
