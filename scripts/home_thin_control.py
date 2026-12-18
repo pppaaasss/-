@@ -458,12 +458,12 @@ def _same_cycle_evidence(last_report, cycle):
             and last_report.get('home_feedback_sha256') == cycle['feedback_sha'])
 
 
-def _finalize_cycle_report(state, cycle, current, feedback, now):
+def _finalize_cycle_report(state, cycle, current, feedback, now, shortlist=None):
     if cycle['slot'] not in state['completed_slots']:
         state['completed_slots'] = (state['completed_slots'] + [cycle['slot']])[-42:]
     if _same_cycle_evidence(state.get('last_report'), cycle):
         return None
-    report = complete_report(state, cycle, current, feedback, now)
+    report = complete_report(state, cycle, current, feedback, now, shortlist)
     state['last_report'] = report
     return report
 
@@ -576,7 +576,7 @@ def next_tasks(state, cycle, config, current, feedback, now):
     return []
 
 
-def complete_report(state, cycle, current, feedback, now):
+def complete_report(state, cycle, current, feedback, now, shortlist=None):
     rows, circuit, peaks = current_view(state, cycle, feedback)
     state['peak_failures'] = peaks
     bad = {row['channel_key'] for row in rows if row['status'] == 'BAD'}
@@ -596,7 +596,13 @@ def complete_report(state, cycle, current, feedback, now):
         candidates.append(evidence)
     # Compare every qualified route already measured in this cycle. Iteration
     # order and being the first passing candidate are not quality evidence.
-    for evidence in sorted(candidates, key=backup_sort_key):
+    def preference(row):
+        # Prefer ranked household backups among otherwise qualified choices.
+        # The publisher independently checks the regenerated pool after this report.
+        position = (shortlist or {}).get(row['candidate_id'], {}).get('position', 3)
+        return position, backup_sort_key(row)
+
+    for evidence in sorted(candidates, key=preference):
         if evidence['switch_reverified']:
             choices.setdefault(evidence['channel_key'], evidence['candidate_id'])
     generated = min(epoch(row['started_utc']) for row in cycle['results'].values())
@@ -604,7 +610,7 @@ def complete_report(state, cycle, current, feedback, now):
         for key in sorted(bad):
             if key in choices:
                 continue  # Prefer fresh evidence; never duplicate a candidate.
-            for backup in sorted(state['archive'].values(), key=backup_sort_key):
+            for backup in sorted(state['archive'].values(), key=preference):
                 if (backup['channel_key'] == key and check(backup) and not backup.get('last_recheck_result')
                         and not backup.get('requires_home_reverification')
                         and backup.get('verified_run_kind') in (KINDS[0], KINDS[2])
@@ -764,7 +770,7 @@ def production_step(state, config, root, reports, now):
             and not config.get('_daily_manifest_ready') and deadline - now >= 60):
         return state, dict(idle, state='WAITING_DAILY_INTAKE'), closing_report
     if not tasks:
-        report = _finalize_cycle_report(state, cycle, current, feedback, now)
+        report = _finalize_cycle_report(state, cycle, current, feedback, now, config.get('_backup_shortlist'))
         return state, dict(idle, state='SLOT_COMPLETE'), report
     if deadline - now < 60:
         report = finish_cycle(state, current, feedback, now)
@@ -794,7 +800,7 @@ def production_step(state, config, root, reports, now):
                 state['daily_stop_reason'] = 'daily_count_or_shared_resource_budget'
             if all(t['role'] != 'current' for t in tasks):
                 cycle['optional_closed'] = True
-                report = _finalize_cycle_report(state, cycle, current, feedback, now)
+                report = _finalize_cycle_report(state, cycle, current, feedback, now, config.get('_backup_shortlist'))
                 return state, dict(idle, state='SLOT_COMPLETE'), report
             return state, dict(idle, state='WAITING_BUDGET'), closing_report
         budget['bytes'] += amount

@@ -1,4 +1,4 @@
-name: Collect home-qualified IPTV backups (manual source changes)
+name: Collect household evidence and switch confirmed failing IPTV routes
 
 on:
   push:
@@ -52,7 +52,7 @@ jobs:
 
       - name: Run offline home publication gates
         run: |
-          python3 -m unittest tests.test_home_publish tests.test_home_first_contract tests.test_home_decision tests.test_home_native_assets
+          python3 -m unittest tests.test_home_publish tests.test_home_first_contract tests.test_home_decision tests.test_home_native_assets tests.test_home_failover
 
       - name: Prepare temporary native media inbox
         env:
@@ -87,21 +87,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/home_native_assets.py cleanup
 
-      - name: Inspect latest household report without changing formal routes
-        run: |
-          python3 scripts/publish_home_decisions.py \
-            --inbox /tmp/home-reports/inbox \
-            --config config/home-publisher.json \
-            --inspect-shadow
-
-      - name: Verify master checkout stayed unchanged
+      - name: Publish only repeated playback failures with a current qualified backup
         run: |
           git diff --exit-code --quiet HEAD --
           test -z "$(git status --porcelain --untracked-files=all)"
-          python3 - <<'PYLIST'
-          from pathlib import Path
-          for name in ('tv-easy.m3u', 'tv.m3u', 'tv-all.m3u', 'tv-core.m3u'):
-              lines = Path(name).read_text(encoding='utf-8').splitlines()
-              assert lines and lines[0].startswith('#EXTM3U'), name
-              assert any(line.startswith('#EXTINF') for line in lines), name
-          PYLIST
+          python3 scripts/publish_home_decisions.py \
+            --inbox /tmp/home-reports/inbox \
+            --config config/home-publisher.json \
+            --control /tmp/home-control --apply
+          bash scripts/push_home_failover.sh /tmp/home-control

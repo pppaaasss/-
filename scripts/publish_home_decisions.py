@@ -433,9 +433,15 @@ def publish_latest(
     now_epoch: float | None = None,
     apply: bool = False,
     inspect_shadow: bool = False,
+    control: Path | None = None,
 ) -> dict:
     now_epoch = time.time() if now_epoch is None else float(now_epoch)
     config = load_config(config_path)
+    scheduled = "automatic_policy" in config or control is not None
+    if scheduled:
+        from scripts.home_failover import POLICY, approved
+        if config.get("automatic_policy") != POLICY or control is None:
+            return {"status": "missing_automatic_context", "replacement_count": 0}
     if config["enabled"] is not True:
         if not inspect_shadow:
             return {"status": "disabled", "replacement_count": 0}
@@ -490,7 +496,7 @@ def publish_latest(
 
     formal_path = root / str(config["formal_playlist"])
     formal_raw = formal_path.read_bytes()
-    if (config["enabled"] is not True and inspect_shadow
+    if ((scheduled or (config["enabled"] is not True and inspect_shadow))
             and report["formal_playlist"]["url"] == config["formal_playlist_url"]
             and report["formal_playlist"]["sha256"] != sha256_bytes(formal_raw)):
         # Manual route changes leave immutable older reports in the inbox.
@@ -510,8 +516,17 @@ def publish_latest(
     feedback_path = root / str(config.get("home_feedback") or "config/home-route-feedback.json")
     feedback_sha = str(report.get("home_feedback_sha256") or "")
     if feedback_sha and feedback_sha != sha256_bytes(feedback_path.read_bytes()):
+        if scheduled:
+            return {"status": "superseded_feedback", "replacement_count": 0}
         raise RuntimeError("viewer feedback changed after the home report; wait for the next home decision")
     replacements = replacement_plan(report, feedback_path)
+    if scheduled:
+        if not replacements:
+            return {"status": "no_replacements", "replacement_count": 0, **report_info}
+        state = load_object(control / "state.json")
+        replacements = approved(report, state, control, replacements, now_epoch)
+        if not replacements:
+            return {"status": "no_confirmed_failover", "replacement_count": 0, **report_info}
     originals = {name: (root / name).read_bytes() for name in PRODUCTION_FILES}
     rendered: dict[str, bytes] = {}
     changed_counts: dict[str, dict[str, int]] = {}
@@ -548,8 +563,13 @@ def publish_latest(
             "all_four_playlists_one_git_snapshot": True,
         },
     }
+    if scheduled:
+        receipt["policy"]["automatic_policy"] = config["automatic_policy"]
     if apply:
         write_transaction(root, rendered, originals, receipt_path, receipt)
+        if scheduled:
+            from scripts.home_aptv import write_lists
+            write_lists(root, control, state, inbox.parent, now_epoch)
     return {"status": "applied" if apply else "planned", **receipt}
 
 
@@ -560,6 +580,7 @@ def main() -> int:
     parser.add_argument("--inbox", required=True)
     parser.add_argument("--now-epoch", type=float, default=None)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--control", type=Path, help="Household worktree with accepted observations and backups")
     parser.add_argument("--inspect-shadow", action="store_true", help="Validate reports while disabled, without any production write")
     args = parser.parse_args()
     root = Path(args.repo_root).resolve()
@@ -574,8 +595,13 @@ def main() -> int:
             now_epoch=args.now_epoch,
             apply=args.apply,
             inspect_shadow=args.inspect_shadow,
+            control=args.control,
         )
-        print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+        if args.control:
+            print("HOME_FAILOVER", result["status"], result["replacement_count"],
+                  [row["channel_key"] for row in result.get("replacements", [])])
+        else:
+            print(json.dumps(result, ensure_ascii=False, sort_keys=True))
         if result.get("status") == "superseded_formal_playlist":
             message = "Waiting for a home report bound to the current playlist; older evidence retained. No routes or publication receipt were changed."
             print(message)
