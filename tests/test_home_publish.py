@@ -616,9 +616,14 @@ class HomePublishTests(unittest.TestCase):
         self.assertIn('group: production-publish-lock', workflow)
         self.assertIn('refs/heads/home-reports', workflow)
         self.assertIn('scripts/publish_home_decisions.py', workflow)
-        self.assertIn('--inspect-shadow', workflow)
+        self.assertIn('--control /tmp/home-control --apply', workflow)
+        self.assertIn('bash scripts/push_home_failover.sh /tmp/home-control', workflow)
+        push = (root / 'scripts/push_home_failover.sh').read_text()
+        self.assertIn('git push --atomic origin HEAD:refs/heads/master', push)
+        self.assertIn(':refs/heads/home-control', push)
+        self.assertNotIn('--force', push)
         self.assertIn('git diff --exit-code --quiet HEAD --', workflow)
-        for command in ('--apply', 'gh pr ', 'git push', 'git commit', 'pull-requests: write'):
+        for command in ('gh pr ', 'git push', 'git commit', 'pull-requests: write'):
             self.assertNotIn(command, workflow)
         self.assertIn("types: [home-observations-ready]", workflow)
         self.assertIn("cron: '*/15 0-2,5-7,12-14,18-23 * * *'", workflow)
