@@ -103,6 +103,27 @@ class Backups(ThinFixture):
         options[1][1]['score'] = 78
         self.assertEqual(a, aptv.choose(options, 'other')[0][0])
 
+    def test_single_subscription_preserves_full_playlist_and_appends_fresh_backups(self):
+        full = self.formal.replace(b'#EXTM3U', b'#EXTM3U x-tvg-url="https://example.org/epg"')
+        full += b'#EXTINF:-1,Extra\nhttps://example.org/extra'
+        (self.root/'tv.m3u').write_bytes(full)
+        self.add('a.example.com')
+        self.add('b.example.com')
+        self.add('expired.example.com', age=36*3600)
+        aptv.write_lists(self.root, self.control, self.state, self.reports, self.now)
+        combined = (self.control/'aptv/tv.m3u').read_bytes()
+        backups = (self.control/'aptv/remote.m3u').read_bytes()
+        self.assertEqual(full + b'\n' + backups.split(b'\n', 1)[1], combined)
+        self.assertEqual(1, combined.count(b'#EXTM3U'))
+        self.assertEqual(5, combined.count(b'#EXTINF'))
+        self.assertNotIn(b'expired.example.com', combined)
+        for i in (1, 2):
+            self.assertIn(f'group-title="备用 {i}",CCTV-1 备用{i}'.encode(), combined)
+        self.assertEqual(full, (self.root/'tv.m3u').read_bytes())
+        self.now += 36*3600
+        aptv.write_lists(self.root, self.control, self.state, self.reports, self.now)
+        self.assertEqual(full, (self.control/'aptv/tv.m3u').read_bytes())
+
     def test_archive_expiry_and_bad_history_do_not_freeze_collector(self):
         self.add('a.example.com')
         aptv.write_lists(self.root, self.control, self.state, self.reports, self.now)
@@ -113,6 +134,7 @@ class Backups(ThinFixture):
         aptv.write_lists(self.root, self.control, self.state, self.reports, self.now)
         self.assertFalse(aptv.shortlist(self.control))
         self.assertEqual(b'#EXTM3U\n', (self.control/'aptv/remote.m3u').read_bytes())
+        self.assertEqual(self.formal, (self.control/'aptv/tv.m3u').read_bytes())
 
     def test_continuity_is_capped_deduplicated_and_only_for_expiring_backups(self):
         self.now = epoch('2026-09-15T00:05:00Z')

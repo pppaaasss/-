@@ -120,6 +120,16 @@ def render(root, state, reports, now):
     return {k: ('\n'.join(v) + '\n').encode() for k, v in lists.items()}, channels
 
 
+def single_subscription(primary, remote):
+    """Keep the full lineup and its EPG header, then append numbered backups."""
+    header, separator, entries = remote.partition(b'\n')
+    if header != b'#EXTM3U' or not separator:
+        raise ValueError('invalid backup playlist header')
+    if not entries:
+        return primary
+    return primary + (b'' if primary.endswith(b'\n') else b'\n') + entries
+
+
 def write_lists(root, control, state, reports, now):
     target = control / 'aptv'
     if target.is_symlink():
@@ -131,6 +141,8 @@ def write_lists(root, control, state, reports, now):
         print('::warning::APTV backups unavailable:', type(error).__name__, file_name(error))
         lists = {name: HEADER.encode() for name in FILES}
         channels = {}
+    # Keep all primary channels even if ranking failed or every backup expired.
+    lists['tv.m3u'] = single_subscription((root / 'tv.m3u').read_bytes(), lists['remote.m3u'])
     for name, data in lists.items():
         atomic_bytes(target / name, data)
     atomic_json(target / 'stability.json', dict(schema='home-stability/v1', window_days=30,

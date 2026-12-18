@@ -4,7 +4,8 @@
 
 现有主订阅继续使用。下列地址是可选的补充，保存在 home-control 分支。
 
-- 最简单的方式是新增一份普通配置，起名“备用”。保留原配置。备用配置里按“备用 1”“备用 2”分组，台名带编号，适合用遥控器找同台的另一条线路。地址为 https://raw.githubusercontent.com/pppaaasss/-/home-control/aptv/remote.m3u
+- 只有一个配置时，先记下原链接，在现有配置里把链接改为 https://raw.githubusercontent.com/pppaaasss/-/home-control/aptv/tv.m3u 。沿用完整 tv.m3u 的频道顺序和节目单，在末尾追加“备用 1”“备用 2”。保留分组显示，保存并刷新后就能手动选台。每次家庭采集流程运行时重新生成，若评分失败或没有合格备用，仍保留完整主台单。需要恢复时填回原链接。
+- 能添加第二个配置时，也可以单独添加备用台单 https://raw.githubusercontent.com/pppaaasss/-/home-control/aptv/remote.m3u 。这份仅含备用台。
 - 如当前版本支持聚合配置，可以改用两份同名台单。按原主订阅、备用 1、备用 2 的顺序聚合。不要把带编号的普通配置再加进聚合。播放时用备选线路栏选择，实际操作以本机 APTV 版本为准。播放器本地的故障切换取决于配置，不会回写主订阅。
   - https://raw.githubusercontent.com/pppaaasss/-/home-control/aptv/backup-1.m3u
   - https://raw.githubusercontent.com/pppaaasss/-/home-control/aptv/backup-2.m3u
@@ -26,4 +27,4 @@
 - 凌晨完成主源和必要复测后，从每日 800 个候选名额中优先分配最多 80 个给未来 24 小时内到期的备用，先第一备用，再第二备用。其余名额先测新源，不足再按旧规则补测。可查 status.json 中 daily_candidates.continuity_reserved。同日去重、用户否决、每日候选总额和流量限制继续生效。
 - 下午不增加探测。正常晚间窗口先完成全部主源和必要复测。无大面积故障且预算允许时，只发一批最多 4 条已有第一备用。优先补齐有一次晚高峰合格记录或主源异常的频道，同条件下每两个自然日轮换。未确认、过期或中断的批次不追加第二批。单批沿用最多 64 MiB 和 240 秒的预留，计入原每日总预算。没有开放晚间新源搜索。
 - 所有文件由原采集流程按次生成。评分依赖异常时输出空备用并记录告警，防止把旧版继续当作有效备用。收集器不写 master。没有新安装的路由器进程。
-- 将 continuity_limit 设为 0 可停止优先复查。将 peak_backup_limit 设为 0 可关闭晚间备用检查。撤回整套变更可回退对应合并提交，保留 home-control 与 home-reports 的历史，另从 home-control 移除四份派生文件以免旧订阅继续使用失效地址。终端应切回原订阅。
+- 将 continuity_limit 设为 0 可停止优先复查。将 peak_backup_limit 设为 0 可关闭晚间备用检查。撤回整套变更可回退对应合并提交，保留 home-control 与 home-reports 的历史，另从 home-control 移除五份派生文件以免旧订阅继续使用失效地址。终端应切回原订阅。
