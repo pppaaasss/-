@@ -619,7 +619,7 @@ class HomePublishTests(unittest.TestCase):
         self.assertIn('--control /tmp/home-control --apply', workflow)
         self.assertIn('bash scripts/push_home_failover.sh /tmp/home-control', workflow)
         push = (root / 'scripts/push_home_failover.sh').read_text()
-        self.assertIn('git push --atomic origin HEAD:refs/heads/master', push)
+        self.assertIn('python3 scripts/home_git.py push --atomic origin HEAD:refs/heads/master', push)
         self.assertIn(':refs/heads/home-control', push)
         self.assertNotIn('--force', push)
         self.assertIn('git diff --exit-code --quiet HEAD --', workflow)

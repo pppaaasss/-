@@ -21,4 +21,4 @@ git config user.name 'github-actions[bot]'
 git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
 git commit -m 'Switch confirmed failing channels to household-qualified backups'
 git -C "$control" commit -m 'Sync household APTV channels and remove promoted backups'
-git push --atomic origin HEAD:refs/heads/master "$(git -C "$control" rev-parse HEAD):refs/heads/home-control"
+python3 scripts/home_git.py push --atomic origin HEAD:refs/heads/master "$(git -C "$control" rev-parse HEAD):refs/heads/home-control"
