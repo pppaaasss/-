@@ -8,8 +8,8 @@ if ! python3 -c 'import json,sys; sys.exit(0 if json.load(open("config/home-thin
   echo 'Home thin controller disabled'
   exit 0
 fi
-if git ls-remote --exit-code --heads origin home-control >/dev/null; then
-  git fetch --depth=1 --no-tags origin refs/heads/home-control:refs/remotes/origin/home-control
+if python3 scripts/home_git.py ls-remote --exit-code --heads origin home-control >/dev/null; then
+  python3 scripts/home_git.py fetch --depth=1 --no-tags origin refs/heads/home-control:refs/remotes/origin/home-control
   git worktree add --detach "$iptv_control" refs/remotes/origin/home-control
 else
   iptv_remote_status=$?
@@ -44,17 +44,7 @@ if test -d "$iptv_reports/native-rejections"; then
 fi
 if ! git -C "$iptv_reports" diff --cached --quiet; then
   git -C "$iptv_reports" commit -m 'Aggregate bounded household observations'
-  iptv_pushed=false
-  for iptv_attempt in 1 2 3; do
-    if git -C "$iptv_reports" push origin HEAD:refs/heads/home-reports; then
-      iptv_pushed=true
-      break
-    fi
-    # Router uploads append unique files. Rebase preserves concurrent uploads.
-    git -C "$iptv_reports" fetch origin home-reports
-    git -C "$iptv_reports" rebase FETCH_HEAD
-  done
-  test "$iptv_pushed" = true
+  python3 scripts/home_git.py -C "$iptv_reports" push-reports
 fi
 # Reports first, then state/tasks. If interrupted, the next pass regenerates
 # the same report from immutable observations before advancing control state.
@@ -70,5 +60,5 @@ if test -f "$iptv_control/delivery-receipt.json"; then
 fi
 if ! git -C "$iptv_control" diff --cached --quiet; then
   git -C "$iptv_control" commit -m 'Update household task queue and evidence history'
-  git -C "$iptv_control" push origin HEAD:refs/heads/home-control
+  python3 scripts/home_git.py -C "$iptv_control" push origin HEAD:refs/heads/home-control
 fi

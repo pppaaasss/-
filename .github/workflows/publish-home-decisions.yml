@@ -46,7 +46,7 @@ jobs:
 
       - name: Fetch the isolated home report branch
         run: |
-          git fetch --depth=1 --no-tags origin refs/heads/home-reports:refs/remotes/origin/home-reports
+          python3 scripts/home_git.py fetch --depth=1 --no-tags origin refs/heads/home-reports:refs/remotes/origin/home-reports
           rm -rf /tmp/home-reports
           git worktree add --detach /tmp/home-reports refs/remotes/origin/home-reports
 
