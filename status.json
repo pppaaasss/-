@@ -1,28 +1,28 @@
 {
   "budget": {
-    "bytes": 661659429,
+    "bytes": 67108864,
     "candidates": 0,
     "daily_bytes_limit": 8589934592,
     "daily_candidates_limit": 800,
     "daily_seconds_limit": 54000,
-    "day": "20261221",
+    "day": "20261222",
     "discovery_bytes_limit": 6442450944,
     "discovery_seconds_limit": 32400,
     "meaning": "used_plus_unsettled_reservations",
-    "seconds": 2088.0
+    "seconds": 240
   },
   "candidate_mode": "drain_queue",
   "candidate_run_kinds": [
     "primary-0200"
   ],
   "daily_800": {
-    "available_unmeasured": 77,
+    "available_unmeasured": 152,
     "candidate_batches": 0,
     "continuity_reserved": 0,
-    "day": "20261221",
+    "day": "20261222",
     "estimate_is_guarantee": false,
     "estimated_additional_window_capacity": null,
-    "formal_or_backup_batches": 28,
+    "formal_or_backup_batches": 1,
     "historical_rechecks_measured": 0,
     "historical_rechecks_qualified": 0,
     "historical_rechecks_reserved": 0,
@@ -32,7 +32,7 @@
     "new_qualified": 0,
     "observed_batch_spacing_seconds": null,
     "qualified": 0,
-    "reason": "SLOT_COMPLETE",
+    "reason": "WAITING_HOUSEHOLD_OBSERVATIONS",
     "reserved_candidate_count": 0,
     "settled_candidate_batches": 0,
     "shortfall": 800,
@@ -40,13 +40,13 @@
     "transition_temporary_measured": 0
   },
   "daily_candidates": {
-    "available_unmeasured": 77,
+    "available_unmeasured": 152,
     "candidate_batches": 0,
     "continuity_reserved": 0,
-    "day": "20261221",
+    "day": "20261222",
     "estimate_is_guarantee": false,
     "estimated_additional_window_capacity": null,
-    "formal_or_backup_batches": 28,
+    "formal_or_backup_batches": 1,
     "historical_rechecks_measured": 0,
     "historical_rechecks_qualified": 0,
     "historical_rechecks_reserved": 0,
@@ -56,16 +56,22 @@
     "new_qualified": 0,
     "observed_batch_spacing_seconds": null,
     "qualified": 0,
-    "reason": "SLOT_COMPLETE",
+    "reason": "WAITING_HOUSEHOLD_OBSERVATIONS",
     "reserved_candidate_count": 0,
     "settled_candidate_batches": 0,
     "shortfall": 800,
     "target": 800,
     "transition_temporary_measured": 0
   },
-  "generated_utc": "2026-12-21T13:16:16Z",
+  "generated_utc": "2026-12-21T18:02:33Z",
   "history_migrated": true,
-  "issued_task": null,
+  "issued_task": {
+    "batch_id": "9e2e9c27ed0e49f01603722edffc60bea65dc703263bab341918684d466cc1c6",
+    "created_utc": "2026-12-21T18:02:33Z",
+    "expires_utc": "2026-12-21T18:32:33Z",
+    "meaning": "cloud_issued_not_router_confirmed",
+    "routes": 4
+  },
   "last_heartbeat": {
     "measured_utc": "2026-12-21T13:07:31Z",
     "received_utc": "2026-12-21T13:08:13Z",
@@ -79,33 +85,33 @@
   "last_report_generated_utc": "2026-12-21T12:03:03Z",
   "night_sweep": {
     "complete": false,
-    "day": "20261221",
+    "day": "20261222",
     "measured": 0,
-    "planned": 98,
+    "planned": 152,
     "qualified": 0,
-    "remaining": 98,
+    "remaining": 152,
     "scope": "new_candidates_only"
   },
   "progress": {
-    "backup_checks_completed": 1,
+    "backup_checks_completed": 0,
     "belongs_to_active_window": true,
     "candidate_checks_completed": 0,
-    "current_first_pass_completed": 53,
-    "current_rechecks_completed": 21,
-    "current_rechecks_required": 21,
+    "current_first_pass_completed": 0,
+    "current_rechecks_completed": 0,
+    "current_rechecks_required": 0,
     "current_total": 53,
-    "report_complete": true,
-    "slot": "20261221-peak-2000"
+    "report_complete": false,
+    "slot": "20261222-primary-0200"
   },
-  "queue": 2070,
+  "queue": 2170,
   "router_enabled": null,
-  "state": "SLOT_COMPLETE",
+  "state": "WAITING_MEASUREMENTS",
   "tested": 28069,
   "window": {
     "active": true,
-    "ends_utc": "2026-12-21T15:00:00Z",
-    "next_starts_utc": "2026-12-21T18:00:00Z",
-    "run_kind": "peak-2000",
+    "ends_utc": "2026-12-22T03:00:00Z",
+    "next_starts_utc": "2026-12-22T05:00:00Z",
+    "run_kind": "primary-0200",
     "timezone": "Asia/Shanghai"
   }
 }
