@@ -1,10 +1,25 @@
 import json
 
-from router.ac86u.thin_contract import encode, epoch
-from scripts import home_aptv, home_failover, home_thin_control as cloud
+from router.ac86u.thin_contract import encode, epoch, timestamp
+from scripts import home_aptv, home_failover, home_native_evidence as wire, home_thin_control as cloud
 from scripts.build_home_candidate_manifest import build_manifest
 from scripts.publish_home_decisions import publish_latest
 from tests.test_home_thin import ThinFixture
+
+
+def native_result(task, now, page, *, complete=1, duration=0, code=0, outcome='measured'):
+    row = next(t for t in task['tasks'] if t['channel_key'] == 'cctv1')
+    start, end = int(now)+1, int(now)+2
+    size = len(page)
+    metric = wire.b64(f'{code}\t200\t{size}\t0.2\t{size}\t{complete}\thttps://landing.example.org/\t{duration}\n'.encode())
+    lines = ['\t'.join([wire.WIRE, task['probe_id'], task['batch_id'], task['cycle_id'], str(start)]),
+             '\t'.join(['R', row['task_id'], wire.b64(row['url'].encode()), str(start), str(end),
+                        str(size), metric, outcome, wire.b64(page), metric, metric]),
+             f'END\t{end}\tcompleted']
+    return wire.read_native(('\n'.join(lines)+'\n').encode(), task, end)['results'][0]['result']
+
+
+PAGE = b'<!DOCTYPE html>\n<html lang="zh"><head><title>Download</title></head><body>' + b' ' * 13858 + b'</body></html>'
 
 
 class ScheduledFailover(ThinFixture):
@@ -67,6 +82,141 @@ class ScheduledFailover(ThinFixture):
         self.assertFalse((self.root/'home-publish/latest.json').exists())
         self.assertEqual(self.formal, (self.root/'tv.m3u').read_bytes())
         self.assertEqual(self.formal, (self.control/'aptv/lines.m3u').read_bytes())
+
+    def test_direct_page_is_dead_but_uncertain_samples_stay_unknown(self):
+        task, _ = self.step()
+        for page in (PAGE, b'\xef\xbb\xbf  ' + PAGE.upper(), PAGE.replace(b'Download', b'x'*70000)):
+            result = native_result(task, self.now, page)
+            self.assertEqual(('UNAVAILABLE', 'native_html_instead_of_media'),
+                             (result['observed_status'], result['error']))
+        for page, params in ((b'prefix'+PAGE, {}), (PAGE[:-20], {}), (b'0'*13946, {}),
+                             (PAGE, dict(complete=0)), (PAGE, dict(duration=5)),
+                             (PAGE, dict(code=1000)), (PAGE, dict(outcome='unsupported'))):
+            self.assertEqual('UNKNOWN', native_result(task, self.now, page, **params)['observed_status'])
+
+    def history(self, when='2026-09-16T06:35:00Z'):
+        self.cycle('GOOD')
+        self.now = epoch(when)
+        self.config.update(candidate_mode='drain_queue', _backup_shortlist=home_aptv.shortlist(self.control))
+        return next(iter(self.state['archive'].values()))
+
+    def pages(self):
+        for _ in range(2):
+            task, _ = self.step()
+            result = native_result(task, self.now, PAGE)
+            batch = self.deliver(task)
+            next(o for o in batch['results'] if o['result']['channel_key']=='cctv1')['result'] = result
+            (self.reports/'observations'/self.probe/(task['batch_id']+'.json')).write_bytes(encode(batch))
+        return self.step()
+
+    def test_two_html_pages_refresh_expired_history_before_midday_publication(self):
+        old = self.history()
+        self.assertLess(epoch(old['expires_utc']), self.now)
+        task, _ = self.pages()
+        self.assertEqual(['historical_failover'], [t['measurement_origin'] for t in task['tasks']])
+        self.assertEqual('backup', task['tasks'][0]['role'])
+        self.assertEqual(self.url, task['tasks'][0]['url'])
+        self.assertEqual(task, self.step()[0])
+        self.assertEqual(0, self.state['native_budget']['candidates'])
+        self.deliver(task)
+        _, report = self.step()
+        self.save(report)
+        receipt = self.publish()['replacements'][0]
+        self.assertEqual('historical_failover', receipt['measurement_origin'])
+        self.assertGreater(epoch(receipt['backup_verified_utc']), epoch(old['expires_utc']))
+        self.assertIn(self.url, (self.control/'aptv/tv.m3u').read_text())
+        self.assertEqual(1, (self.control/'aptv/lines.m3u').read_text().count(self.url))
+
+    def test_valid_midday_backup_beats_history_without_new_probe(self):
+        self.history('2026-09-15T05:05:00Z')
+        idle, report = self.pages()
+        self.assertEqual('SLOT_COMPLETE', idle['state'])
+        self.assertEqual('primary-cache', report['candidate_results'][0]['purpose'])
+        self.save(report)
+        self.assertEqual(1, self.publish()['replacement_count'])
+
+    def test_primary_rechecks_history_before_discovery_without_double_counting_it(self):
+        self.history('2026-09-16T18:05:00Z')
+        self.intake('https://new.example.org/one.m3u8')
+        task, _ = self.pages()
+        self.assertEqual(['historical_failover'], [t['measurement_origin'] for t in task['tasks']])
+        self.deliver(task)
+        candidates, _ = self.step()
+        self.assertEqual([self.url], [t['url'] for t in candidates['tasks']])
+        self.deliver(candidates, {'cctv1':'UNKNOWN'})
+        _, report = self.step()
+        self.save(report)
+        self.assertEqual(1, self.state['native_budget']['candidates'])
+        self.assertEqual('historical_failover', self.publish()['replacements'][0]['measurement_origin'])
+
+    def test_missing_household_history_observation_blocks_publication(self):
+        self.history()
+        task, _ = self.pages()
+        self.deliver(task)
+        _, report = self.step()
+        self.state['cycle']['results'].pop(task['tasks'][0]['task_id'])
+        self.save(report)
+        self.unchanged()
+
+    def test_weak_history_does_not_qualify(self):
+        self.history()
+        task, _ = self.pages()
+        batch = self.deliver(task)
+        batch['results'][0]['result'].update(min_download_mbps=7, headroom_ratio=7/6)
+        (self.reports/'observations'/self.probe/(task['batch_id']+'.json')).write_bytes(encode(batch))
+        _, report = self.step()
+        self.assertEqual(0, report['summary']['replacements'])
+        self.save(report)
+        self.unchanged()
+
+    def test_history_with_conflicting_identity_is_not_sampled(self):
+        old = self.history()
+        self.state['tested']['other'] = {'result': dict(old, channel_key='cctv2')}
+        idle, report = self.pages()
+        self.assertEqual('SLOT_COMPLETE', idle['state'])
+        self.assertFalse(report['candidate_results'])
+
+    def test_historical_route_cannot_be_promoted_on_failed_probe(self):
+        self.history()
+        task, _ = self.pages()
+        self.deliver(task, {'cctv1':'UNAVAILABLE'})
+        _, report = self.step()
+        self.save(report)
+        self.unchanged()
+
+    def test_history_stops_at_shared_resource_limit(self):
+        self.history()
+        self.config['daily_seconds'] = 243
+        idle, report = self.pages()
+        self.assertEqual('SLOT_COMPLETE', idle['state'])
+        self.assertFalse(report['candidate_results'])
+        self.save(report)
+        self.unchanged()
+
+    def test_peak_tries_second_history_after_first_fails(self):
+        old = self.history('2026-09-16T12:05:00Z')
+        url = 'https://second.example.org/live.m3u8'
+        identity = cloud.candidate_id('cctv1', url)
+        self.state['archive'][identity] = dict(old, candidate_id=identity, url=url,
+            url_sha256=cloud.url_sha256(url), last_verified_utc=timestamp(epoch(old['last_verified_utc'])-60))
+        first, _ = self.pages()
+        self.assertEqual(self.url, first['tasks'][0]['url'])
+        self.deliver(first, {'cctv1':'UNKNOWN'})
+        second, _ = self.step()
+        self.assertEqual(url, second['tasks'][0]['url'])
+        self.deliver(second)
+        _, report = self.step()
+        self.save(report)
+        self.assertEqual(url, self.publish()['replacements'][0]['new_url'])
+
+    def test_history_does_not_bypass_feedback(self):
+        old = self.history()
+        (self.root/'config/home-route-feedback.json').write_bytes(encode({'bad':{'cctv1':[old['url']]}}))
+        idle, report = self.pages()
+        self.assertEqual('SLOT_COMPLETE', idle['state'])
+        self.assertFalse(report['candidate_results'])
+        self.save(report)
+        self.unchanged()
 
     def test_two_slow_probes_refresh_all_lists_and_retire_promoted_backup(self):
         self.cycle('slow', 'slow')

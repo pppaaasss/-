@@ -319,6 +319,8 @@ def backup_record(state, task, observation, cycle):
             ttl_hours=36, run_kind=cycle['kind'])
         if pool['backups']:
             state['archive'][identity] = pool['backups'][0]
+            if task['role'] == 'backup' and task.get('failover_recheck') is True:
+                state['archive'][identity]['failover_recheck'] = True
     elif identity in state['archive']:
         state['archive'][identity].update(last_recheck_result='failed_or_unknown', retry_after_epoch=measured + 3600)
     if task['role'] == 'candidate':
@@ -504,6 +506,15 @@ def next_tasks(state, cycle, config, current, feedback, now):
         return pending[:config['routes_per_batch']]
     rows, circuit, _ = current_view(state, cycle, feedback)
     bad = {row['channel_key'] for row in rows if row['status'] == 'BAD'}
+    handled = set()
+    if (bad and not circuit and draining and config.get('aptv_backups')
+            and not cycle.get('optional_closed')):
+        from scripts.home_failover import confirmed_failures, failover_checks
+        handled = confirmed_failures(cycle, rows)
+        if handled:
+            pending = failover_checks(state, cycle, config, current, feedback, now, handled)
+            if pending:
+                return pending
     if (not circuit and not cycle.get('optional_closed') and cycle['kind'] == KINDS[2]
             and config.get('peak_backup_limit') and not optional_window(config, cycle['kind'])):
         from scripts.home_aptv import peak_checks
@@ -548,7 +559,7 @@ def next_tasks(state, cycle, config, current, feedback, now):
                                 measurement_origin='historical_recheck'))
         if pending:
             return pending
-    for key in sorted(bad):
+    for key in sorted(bad - handled):
         measured_good = any(row['role'] != 'current' and row['channel_key'] == key
             and candidate_is_qualified(cycle['results'][identity]['result']) for identity, row in cycle['task_rows'].items())
         if measured_good:
@@ -588,6 +599,10 @@ def complete_report(state, cycle, current, feedback, now, shortlist=None):
             continue
         raw = cycle['results'][identity]['result']
         switching = task['channel_key'] in bad and check(task) and candidate_is_qualified(raw)
+        if switching and task.get('failover_recheck'):
+            from scripts.home_aptv import eligible
+            backup = state['archive'].get(task['candidate_id'])
+            switching = bool(backup and eligible(backup, task['candidate_id'], now, state.get('quality_policy', {})))
         evidence = candidate_result(dict(task, request_options=''), raw,
             purpose='switch-reverification' if switching else 'daily-qualification', switch_reverified=switching)
         evidence['observed_utc'] = cycle['results'][identity]['finished_utc']
@@ -758,6 +773,9 @@ def production_step(state, config, root, reports, now):
         if kind == KINDS[2] and config.get('peak_backup_limit') and all(
                 t['role'] == 'backup' for t in task['tasks']):
             permitted = len(task['tasks']) <= min(4, config['peak_backup_limit'])
+        if (cycle.get('candidate_mode') == 'drain_queue' and config.get('aptv_backups')
+                and all(t['role'] == 'backup' and t.get('failover_recheck') for t in task['tasks'])):
+            permitted = True
         if now < epoch(task['expires_utc']) and permitted:
             return state, task, closing_report
         # Apply a narrower schedule immediately. Preserve the batch history so

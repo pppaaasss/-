@@ -91,6 +91,20 @@ def transfer_bytes(encoded, limit):
     return int(bounded(fields[2], 0, limit))
 
 
+def complete_html_page(media, samples):
+    """Only DIRECT transfers carry zero duration. The worker keeps body #1 only."""
+    if (not media or len(samples) != 2 or samples[0]['url'] != samples[1]['url']
+            or any(m['duration_s'] or not m['complete']
+                   or m['total_bytes'] != m['downloaded_bytes'] or not m['downloaded_bytes']
+                   for m in samples)
+            or len(media) != samples[0]['downloaded_bytes']):
+        return False
+    page = media.removeprefix(b'\xef\xbb\xbf').strip().lower()
+    return bool(re.match(rb'(?:<!doctype\s+html\b[^>]*>\s*)?<html(?:\s[^>]*)?>', page)
+                and re.search(rb'<(?:head|body)(?:\s[^>]*)?>', page)
+                and b'</html>' in page)
+
+
 def media_metadata(raw):
     if not raw:
         return {}
@@ -190,11 +204,16 @@ def read_native(raw, task, now):
             raise ValueError('invalid native route outcome')
         transfers = ([manifest] if manifest else []) + samples
         failed = [m for m in transfers if m['curl_code'] or not 200 <= m['http_status'] < 300]
+        media = decode(f[8], PREFIX_BYTES)
+        if len(media) > (samples[0]['downloaded_bytes'] if samples else 0):
+            raise ValueError('media bytes lack a household sample')
         if failed:
             local_failure = any(m['curl_code'] == 1000 for m in failed)
             explicit = not local_failure and any(m['curl_code'] in (7, 28) or m['http_status'] in (404, 410, 500, 502, 503, 504) for m in failed)
             result.update(observed_status='UNAVAILABLE' if explicit else 'UNKNOWN',
                 error='native_local_policy_or_transport_error' if local_failure else 'native_transfer_error')
+        elif code == 'measured' and complete_html_page(media, samples):
+            result.update(observed_status='UNAVAILABLE', error='native_html_instead_of_media')
         elif code != 'measured' or result['sample_count'] != 2:
             result.update(observed_status='UNKNOWN', error='native_format_or_sample_unknown')
         else:
@@ -204,9 +223,6 @@ def read_native(raw, task, now):
             streams = [m['stream_mbps'] for m in samples if m['stream_mbps'] > 0]
             result['stream_mbps'] = sum(streams) / len(streams) if streams else 0
             result['observed_status'] = 'GOOD'
-        media = decode(f[8], PREFIX_BYTES)
-        if len(media) > (samples[0]['downloaded_bytes'] if samples else 0):
-            raise ValueError('media bytes lack a household sample')
         if result['sample_count'] == 2 and result['observed_status'] == 'GOOD':
             result.update(media_metadata(media))
         hashes[f[1]] = {'sha256': hashlib.sha256(media).hexdigest(), 'bytes': len(media)}

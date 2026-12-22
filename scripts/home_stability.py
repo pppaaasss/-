@@ -94,6 +94,8 @@ def summarize(events, fresh=None):
             reasons['low_margin' if v['headroom_ratio'] < 1.05 else 'picture_below_floor'] += 1
         elif error == 'native_transfer_error':
             reasons['transfer_error'] += 1
+        elif error == 'native_html_instead_of_media':
+            reasons['html_instead_of_media'] += 1
         else:
             reasons['other'] += 1
     return dict(reasons=dict(reasons), days=days, good=len(passed), bad=known.count('bad'), unknown=unknown,

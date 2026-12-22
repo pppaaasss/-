@@ -27,9 +27,11 @@ def direct_hints(root, now):
 
 def eligible(row, identity, now, quality):
     key, url = row['channel_key'], row['url']
+    midday_recheck = (row.get('verified_run_kind') == KINDS[1]
+                      and row.get('failover_recheck') is True)
     if (row.get('qualification') != 'QUALIFIED' or row.get('last_recheck_result')
             or row.get('requires_home_reverification') or row.get('request_options')
-            or row.get('verified_run_kind') not in (KINDS[0], KINDS[2])
+            or (row.get('verified_run_kind') not in (KINDS[0], KINDS[2]) and not midday_recheck)
             or row.get('candidate_id') != identity or candidate_id(key, url) != identity
             or url_sha256(url) != row.get('url_sha256') or not safe_url(url)
             or '|' in url or not epoch(row['last_verified_utc']) <= now < epoch(row['expires_utc'])
@@ -67,25 +69,29 @@ def choose(options, primary_host):
     return picks
 
 
-def render(root, state, reports, now):
-    from scripts.home_thin_control import allowed
-    raw = (root / 'tv-core.m3u').read_bytes()
-    current = unique_core_routes(raw)
-    lines = raw.decode().splitlines()
-    formal = {line.strip() for name in ('tv.m3u', 'tv-easy.m3u', 'tv-all.m3u', 'tv-core.m3u')
-              for line in (root / name).read_text().splitlines() if line.startswith(('https://', 'http://'))}
-    check = allowed(state, current, root / 'config/home-route-feedback.json')
-    direct = direct_hints(root, now)
-    wanted = {(key, entry.url) for key, entry in current.items()}
-    conflicts = set()
+def excluded_urls(root, state):
+    conflicts = {line.strip() for name in ('tv.m3u', 'tv-easy.m3u', 'tv-all.m3u', 'tv-core.m3u')
+                 for line in (root / name).read_text().splitlines() if line.startswith(('https://', 'http://'))}
     archived = {r['url']: r['channel_key'] for r in state['archive'].values()}
     for record in state.get('tested', {}).values():
         item = record.get('candidate') or record.get('result') or {}
         if item.get('url') in archived and item.get('channel_key') != archived[item['url']]:
             conflicts.add(item['url'])
+    return conflicts
+
+
+def render(root, state, reports, now):
+    from scripts.home_thin_control import allowed
+    raw = (root / 'tv-core.m3u').read_bytes()
+    current = unique_core_routes(raw)
+    lines = raw.decode().splitlines()
+    check = allowed(state, current, root / 'config/home-route-feedback.json')
+    direct = direct_hints(root, now)
+    wanted = {(key, entry.url) for key, entry in current.items()}
+    conflicts = excluded_urls(root, state)
     candidates = []
     for identity, row in state['archive'].items():
-        if (row['channel_key'] in current and row['url'] not in formal and row['url'] not in conflicts
+        if (row['channel_key'] in current and row['url'] not in conflicts
                 and check(row)
                 and eligible(row, identity, now, state.get('quality_policy', {}))):
             candidates.append(row)
