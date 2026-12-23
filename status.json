@@ -1,7 +1,7 @@
 {
   "budget": {
-    "bytes": 1284933816,
-    "candidates": 180,
+    "bytes": 1352042680,
+    "candidates": 184,
     "daily_bytes_limit": 8589934592,
     "daily_candidates_limit": 800,
     "daily_seconds_limit": 54000,
@@ -9,19 +9,19 @@
     "discovery_bytes_limit": 6442450944,
     "discovery_seconds_limit": 32400,
     "meaning": "used_plus_unsettled_reservations",
-    "seconds": 2071.0
+    "seconds": 2311.0
   },
   "candidate_mode": "drain_queue",
   "candidate_run_kinds": [
     "primary-0200"
   ],
   "daily_800": {
-    "available_unmeasured": 0,
-    "candidate_batches": 46,
+    "available_unmeasured": 69,
+    "candidate_batches": 47,
     "continuity_reserved": 71,
     "day": "20261224",
     "estimate_is_guarantee": false,
-    "estimated_additional_window_capacity": 620,
+    "estimated_additional_window_capacity": 148,
     "formal_or_backup_batches": 20,
     "historical_rechecks_measured": 119,
     "historical_rechecks_qualified": 56,
@@ -30,22 +30,22 @@
     "measured": 176,
     "new_measured": 57,
     "new_qualified": 8,
-    "observed_batch_spacing_seconds": 108.55555555555556,
+    "observed_batch_spacing_seconds": 360.95652173913044,
     "qualified": 64,
-    "reason": "WAITING_HOME_RESOURCES",
-    "reserved_candidate_count": 180,
+    "reason": "WAITING_HOUSEHOLD_OBSERVATIONS",
+    "reserved_candidate_count": 184,
     "settled_candidate_batches": 46,
     "shortfall": 624,
     "target": 800,
     "transition_temporary_measured": 0
   },
   "daily_candidates": {
-    "available_unmeasured": 0,
-    "candidate_batches": 46,
+    "available_unmeasured": 69,
+    "candidate_batches": 47,
     "continuity_reserved": 71,
     "day": "20261224",
     "estimate_is_guarantee": false,
-    "estimated_additional_window_capacity": 620,
+    "estimated_additional_window_capacity": 148,
     "formal_or_backup_batches": 20,
     "historical_rechecks_measured": 119,
     "historical_rechecks_qualified": 56,
@@ -54,18 +54,24 @@
     "measured": 176,
     "new_measured": 57,
     "new_qualified": 8,
-    "observed_batch_spacing_seconds": 108.55555555555556,
+    "observed_batch_spacing_seconds": 360.95652173913044,
     "qualified": 64,
-    "reason": "WAITING_HOME_RESOURCES",
-    "reserved_candidate_count": 180,
+    "reason": "WAITING_HOUSEHOLD_OBSERVATIONS",
+    "reserved_candidate_count": 184,
     "settled_candidate_batches": 46,
     "shortfall": 624,
     "target": 800,
     "transition_temporary_measured": 0
   },
-  "generated_utc": "2026-12-23T20:03:03Z",
+  "generated_utc": "2026-12-23T23:16:01Z",
   "history_migrated": true,
-  "issued_task": null,
+  "issued_task": {
+    "batch_id": "9620f918e0446b4cddcce60c2feae9aa2b05d4e736af4af66f5e4bef9ce31fdf",
+    "created_utc": "2026-12-23T23:16:01Z",
+    "expires_utc": "2026-12-23T23:46:01Z",
+    "meaning": "cloud_issued_not_router_confirmed",
+    "routes": 4
+  },
   "last_heartbeat": {
     "measured_utc": "2026-12-23T20:01:02Z",
     "received_utc": "2026-12-23T20:02:21Z",
@@ -78,12 +84,12 @@
   },
   "last_report_generated_utc": "2026-12-23T12:03:31Z",
   "night_sweep": {
-    "complete": true,
+    "complete": false,
     "day": "20261224",
     "measured": 57,
-    "planned": 57,
+    "planned": 126,
     "qualified": 8,
-    "remaining": 0,
+    "remaining": 69,
     "scope": "new_candidates_only"
   },
   "progress": {
@@ -97,9 +103,9 @@
     "report_complete": false,
     "slot": "20261224-primary-0200"
   },
-  "queue": 1990,
+  "queue": 2057,
   "router_enabled": null,
-  "state": "WAITING_HOME_RESOURCES",
+  "state": "WAITING_MEASUREMENTS",
   "tested": 28543,
   "window": {
     "active": true,
