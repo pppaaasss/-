@@ -1,6 +1,6 @@
 {
   "budget": {
-    "bytes": 2555077790,
+    "bytes": 2622186654,
     "candidates": 665,
     "daily_bytes_limit": 8589934592,
     "daily_candidates_limit": 800,
@@ -9,7 +9,7 @@
     "discovery_bytes_limit": 6442450944,
     "discovery_seconds_limit": 32400,
     "meaning": "used_plus_unsettled_reservations",
-    "seconds": 6296.0
+    "seconds": 6536.0
   },
   "candidate_mode": "drain_queue",
   "candidate_run_kinds": [
@@ -22,7 +22,7 @@
     "day": "20261224",
     "estimate_is_guarantee": false,
     "estimated_additional_window_capacity": 0,
-    "formal_or_backup_batches": 41,
+    "formal_or_backup_batches": 42,
     "historical_rechecks_measured": 532,
     "historical_rechecks_qualified": 65,
     "historical_rechecks_reserved": 539,
@@ -32,7 +32,7 @@
     "new_qualified": 8,
     "observed_batch_spacing_seconds": 179.38922155688624,
     "qualified": 73,
-    "reason": "WAITING_HOME_RESOURCES",
+    "reason": "WAITING_HOUSEHOLD_OBSERVATIONS",
     "reserved_candidate_count": 665,
     "settled_candidate_batches": 168,
     "shortfall": 142,
@@ -46,7 +46,7 @@
     "day": "20261224",
     "estimate_is_guarantee": false,
     "estimated_additional_window_capacity": 0,
-    "formal_or_backup_batches": 41,
+    "formal_or_backup_batches": 42,
     "historical_rechecks_measured": 532,
     "historical_rechecks_qualified": 65,
     "historical_rechecks_reserved": 539,
@@ -56,16 +56,22 @@
     "new_qualified": 8,
     "observed_batch_spacing_seconds": 179.38922155688624,
     "qualified": 73,
-    "reason": "WAITING_HOME_RESOURCES",
+    "reason": "WAITING_HOUSEHOLD_OBSERVATIONS",
     "reserved_candidate_count": 665,
     "settled_candidate_batches": 168,
     "shortfall": 142,
     "target": 800,
     "transition_temporary_measured": 0
   },
-  "generated_utc": "2026-12-24T12:04:49Z",
+  "generated_utc": "2026-12-24T12:32:59Z",
   "history_migrated": true,
-  "issued_task": null,
+  "issued_task": {
+    "batch_id": "f89158e39b937eaee814cbf5cdc8be885eb60783b52385075ba15b267e4c39d8",
+    "created_utc": "2026-12-24T12:32:59Z",
+    "expires_utc": "2026-12-24T13:02:59Z",
+    "meaning": "cloud_issued_not_router_confirmed",
+    "routes": 4
+  },
   "last_heartbeat": {
     "measured_utc": "2026-12-24T12:03:01Z",
     "received_utc": "2026-12-24T12:04:20Z",
@@ -99,7 +105,7 @@
   },
   "queue": 1988,
   "router_enabled": null,
-  "state": "WAITING_HOME_RESOURCES",
+  "state": "WAITING_MEASUREMENTS",
   "tested": 28612,
   "window": {
     "active": true,
