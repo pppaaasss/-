@@ -1,20 +1,32 @@
 {
   "changed_occurrences": {
     "tv-all.m3u": {
-      "cctv2": 1
+      "cctv16": 1,
+      "东南卫视": 1,
+      "宁夏卫视": 1,
+      "新疆卫视": 1
     },
     "tv-core.m3u": {
-      "cctv2": 1
+      "cctv16": 1,
+      "东南卫视": 1,
+      "宁夏卫视": 1,
+      "新疆卫视": 1
     },
     "tv-easy.m3u": {
-      "cctv2": 1
+      "cctv16": 1,
+      "东南卫视": 1,
+      "宁夏卫视": 1,
+      "新疆卫视": 1
     },
     "tv.m3u": {
-      "cctv2": 1
+      "cctv16": 1,
+      "东南卫视": 1,
+      "宁夏卫视": 1,
+      "新疆卫视": 1
     }
   },
-  "formal_sha256_after": "d330095ed184a2a2c36fc2417268ce6833166deceb44d211b463da8e511c99a2",
-  "formal_sha256_before": "6dfba1d81f85adf549a2915320af537b92399e4c525e056524efe80eba09186e",
+  "formal_sha256_after": "07178c1e96e6ce57dadc8321e6f0f61934c62d4adeaa1496de7a9c16a21744e3",
+  "formal_sha256_before": "d330095ed184a2a2c36fc2417268ce6833166deceb44d211b463da8e511c99a2",
   "policy": {
     "all_four_playlists_one_git_snapshot": true,
     "automatic_policy": "two-home-failures-v1",
@@ -26,34 +38,63 @@
     "unknown_never_replaces": true
   },
   "probe_id": "home-ac86u-8f8908f0fba9",
-  "processed_utc": "2026-12-23T00:46:51Z",
+  "processed_utc": "2026-12-24T03:00:15Z",
   "production_sha256_after": {
+    "tv-all.m3u": "2acc5cf4cf6d8a0436976ed101b31cecdad7454e4a60f312c5cb3609b58ad7fb",
+    "tv-core.m3u": "07178c1e96e6ce57dadc8321e6f0f61934c62d4adeaa1496de7a9c16a21744e3",
+    "tv-easy.m3u": "f41e78d10668ea7389f47366a21fd7d93b8c6c851da239eb92dc5c706350e996",
+    "tv.m3u": "2acc5cf4cf6d8a0436976ed101b31cecdad7454e4a60f312c5cb3609b58ad7fb"
+  },
+  "production_sha256_before": {
     "tv-all.m3u": "52113c7b511d14eea71afddacc17befaaf31eea82e20415352ba53c348edc9db",
     "tv-core.m3u": "d330095ed184a2a2c36fc2417268ce6833166deceb44d211b463da8e511c99a2",
     "tv-easy.m3u": "81791a161a8e13dc50cd67098738a43eb0db4b8b182a22be66e52fd0046419e1",
     "tv.m3u": "52113c7b511d14eea71afddacc17befaaf31eea82e20415352ba53c348edc9db"
   },
-  "production_sha256_before": {
-    "tv-all.m3u": "fcdcee4643213b4dd04edc2b59e8e344b1d099e6f9f159849cbbb3e9423f415e",
-    "tv-core.m3u": "6dfba1d81f85adf549a2915320af537b92399e4c525e056524efe80eba09186e",
-    "tv-easy.m3u": "7bd6a27aa120932d78eb9e2b73e65984097b09a51cb7e2a2e732f957dd9a29df",
-    "tv.m3u": "fcdcee4643213b4dd04edc2b59e8e344b1d099e6f9f159849cbbb3e9423f415e"
-  },
-  "replacement_count": 1,
+  "replacement_count": 4,
   "replacements": [
     {
-      "backup_expires_utc": "2026-12-24T06:32:01Z",
-      "backup_verified_utc": "2026-12-22T18:32:01Z",
-      "candidate_id": "18ba9f20c6c337dd67c16a6c5ab45b14c07cd098160f7f7e557e23fa936b5b25",
-      "channel_key": "cctv2",
-      "name": "CCTV-2",
-      "new_url": "https://shangyan-livod-cdn.cmsrict.com/gitv_live/G_CCTV-2-HQ/G_CCTV-2-HQ.m3u8",
-      "old_url": "http://117.72.167.234:8889/cctv2.m3u8"
+      "backup_expires_utc": "2026-12-25T06:35:35Z",
+      "backup_verified_utc": "2026-12-23T18:35:35Z",
+      "candidate_id": "b16e41dbb220e172db84c0b3959401a830ec08267ee4b2ba96908f743a2a738a",
+      "channel_key": "cctv16",
+      "name": "CCTV-16",
+      "new_url": "https://iptv.catvod.com/bklive/live/cctv16.m3u8?exp=1798535827&sig=c1ff1705a1457443b9fcb741fd70b93cea432cf7856545f28afe4410f9017c94",
+      "old_url": "http://206.187.210.30/sf/yt.php?l=1&type=play&id=cctv164k"
+    },
+    {
+      "backup_expires_utc": "2026-12-25T14:42:10Z",
+      "backup_verified_utc": "2026-12-24T02:42:10Z",
+      "candidate_id": "eb0df2c15dd981c00109d878c78fadb7b8702f5b4d37ba3a100f5a9b9e69234c",
+      "channel_key": "东南卫视",
+      "name": "东南卫视",
+      "new_url": "http://k.061899.xyz/k.php?id=dnws",
+      "old_url": "http://206.187.210.30/sf/yt.php?l=1&type=play&id=dnwshd"
+    },
+    {
+      "backup_expires_utc": "2026-12-25T06:35:49Z",
+      "backup_verified_utc": "2026-12-23T18:35:49Z",
+      "candidate_id": "58a7294a1ec6dec07c1551ff5b969103d651de0e7b83f5b61c364165b4886470",
+      "channel_key": "宁夏卫视",
+      "measurement_origin": "historical_failover",
+      "name": "宁夏卫视",
+      "new_url": "http://106.46.169.202:9000/hls/35/index.m3u8",
+      "old_url": "http://206.187.210.30/sf/yt.php?l=1&type=play&id=nxws"
+    },
+    {
+      "backup_expires_utc": "2026-12-25T06:37:54Z",
+      "backup_verified_utc": "2026-12-23T18:37:54Z",
+      "candidate_id": "a27fdfffe1e239c15a9aa8795acd2ea84729339dd838c76756b8f3e3a551521d",
+      "channel_key": "新疆卫视",
+      "measurement_origin": "historical_failover",
+      "name": "新疆卫视",
+      "new_url": "http://192.151.150.154/live/xjws.m3u8",
+      "old_url": "http://206.187.210.30/sf/yt.php?l=0&type=play&id=xjws"
     }
   ],
-  "report_file": "20261222T180331Z-primary-0200-4c4a5a77a4063b4e.json",
-  "report_generated_utc": "2026-12-22T18:03:31Z",
+  "report_file": "20261223T180301Z-primary-0200-e185c1b4563b1501.json",
+  "report_generated_utc": "2026-12-23T18:03:01Z",
   "report_run_kind": "primary-0200",
-  "report_sha256": "4c4a5a77a4063b4e3a26a2043bfbad8b1b7ef8c6bb7ac11c32bcf236eea1983a",
+  "report_sha256": "e185c1b4563b15015d853c139ae262bca3f0528485652aef61ddc4677ab5094a",
   "schema": "iptv-home-publication/v1"
 }
