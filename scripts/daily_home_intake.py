@@ -10,6 +10,7 @@ import sys
 import time
 from collections import Counter
 from datetime import datetime, timedelta
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit, unquote
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from zoneinfo import ZoneInfo
@@ -21,10 +22,11 @@ from scripts import build_playlist, harvest_sources
 from scripts.harvest_incremental import normalize_rows
 from scripts.build_home_candidate_manifest import build_manifest, DEFAULT_FORMAL_URL
 from scripts.home_test_campaign import eligible_rows, initial_host
-from router.ac86u.home_contract import object_sha256
+from router.ac86u.home_contract import object_sha256, validate_candidate_manifest
 from router.ac86u.thin_contract import epoch, timestamp
 
 LIMIT = 800
+NEW_TARGET = 50
 MAX_SOURCE_AGE_SECONDS = 72 * 3600
 MAX_REGISTRY_FILES = 64
 ZONE = ZoneInfo('Asia/Shanghai')
@@ -65,6 +67,8 @@ def read_url(url, api=False):
     if p.scheme != 'https' or p.netloc != expected or p.fragment:
         raise ValueError('untrusted_source_endpoint')
     headers = {'User-Agent': 'home-daily-text-intake', 'Accept': 'application/vnd.github+json' if api else 'text/plain'}
+    if api and '/contents/' in p.path:
+        headers['Accept'] = 'application/vnd.github.raw+json'
     if api and os.environ.get('GH_TOKEN'):
         headers['Authorization'] = 'Bearer ' + os.environ['GH_TOKEN']
     with build_opener(NoRedirect()).open(Request(url, headers=headers), timeout=20) as response:
@@ -89,7 +93,6 @@ def verified_text(url, now, read=read_url):
         raise ValueError('invalid_commit')
     raw_base = f'https://raw.githubusercontent.com/{owner}/{repo}/'
     suffix = '/' + quote(path, safe='/')
-    data = read(raw_base + revision + suffix)
     # Compare the exact playlist with its previous path revision; mode-only or
     # unchanged-content commits are not evidence of a real playlist update.
     if len(commits) < 2:
@@ -97,7 +100,20 @@ def verified_text(url, now, read=read_url):
     previous = commits[1]
     if not re.fullmatch('[0-9a-f]{40}', previous['sha']):
         raise ValueError('invalid_previous_commit')
-    previous_data = read(raw_base + previous['sha'] + suffix)
+
+    def snapshot(sha):
+        try:
+            return read(raw_base + sha + suffix)
+        except HTTPError as exc:
+            if exc.code not in (404, 500, 502, 503, 504):
+                raise
+        except (TimeoutError, ConnectionError, URLError):
+            pass
+        # Same repository, file and immutable commit. This also consumes budget.
+        return read(base + '/contents' + suffix + '?ref=' + sha, True)
+
+    data = snapshot(revision)
+    previous_data = snapshot(previous['sha'])
     if data == previous_data:
         raise ValueError('playlist_content_unchanged')
     new_entries = normalize_rows(harvest_sources.parse_source(data.decode('utf-8-sig'), '大陆', url))
@@ -114,9 +130,10 @@ def verified_text(url, now, read=read_url):
         evidence='path_commit_and_different_playlist_bytes')
 
 
-def diverse_rows(rows, limit=LIMIT, priority_urls=()):
+def diverse_rows(rows, limit=LIMIT, priority_urls=(), *, prior=()):
     pending = {r['candidate_id']: r for r in rows}
-    hosts, channels = Counter(), Counter()
+    hosts = Counter(initial_host(r['url']) for r in prior)
+    channels = Counter(r['channel_key'] for r in prior)
     host_of = {i:initial_host(r['url']) for i,r in pending.items()}
     priority_urls = set(priority_urls)
     out = []
@@ -131,7 +148,7 @@ def diverse_rows(rows, limit=LIMIT, priority_urls=()):
     return out
 
 
-def build_daily(rows, state, formal, feedback, now, evidence):
+def build_daily(rows, state, formal, feedback, now, evidence, *, new_measured=0):
     if state.get('migration_complete') is not True:
         raise ValueError('history_not_migrated')
     verified = {e['source'] for e in evidence}
@@ -144,7 +161,15 @@ def build_daily(rows, state, formal, feedback, now, evidence):
         accepted, excluded = eligible_rows(normalized, dict(state, queue={}), formal, feedback)
         fast_sources = {e['source'] for e in evidence if e.get('priority_refresh')}
         fast_urls = {r['url'] for r in accepted.values() if set(r['sources']) & fast_sources}
-        return diverse_rows(accepted.values(), priority_urls=fast_urls)
+        regular = {e['source'] for e in evidence if e.get('origin') != 'supplement'}
+        # Keep all normal discoveries. Only the additional pool fills a gap.
+        normal = [r for r in accepted.values() if regular.intersection(r['sources'])]
+        selected = diverse_rows(normal, limit=LIMIT, priority_urls=fast_urls)
+        gap = min(LIMIT, NEW_TARGET - new_measured) - len(selected)
+        if gap > 0:
+            extra = [r for r in accepted.values() if not regular.intersection(r['sources'])]
+            selected.extend(diverse_rows(extra, limit=gap, priority_urls=fast_urls, prior=selected))
+        return selected
     manifest, summary = build_manifest(discovery_rows=rows, formal_bytes=formal,
         formal_url=DEFAULT_FORMAL_URL, source_revision='verified-github-file-content',
         generated_utc=timestamp(now), candidate_selector=select)
@@ -153,16 +178,58 @@ def build_daily(rows, state, formal, feedback, now, evidence):
         daily_intake_day=target_day(now), daily_target=LIMIT,
         source_evidence_sha256=object_sha256(evidence))
     summary.update(eligible_count=len(accepted), selected_count=len(selected), target=LIMIT,
+        new_target=NEW_TARGET, new_measured=new_measured,
+        new_supply_shortfall=max(0, NEW_TARGET-new_measured-len(selected)),
         shortfall=max(0, LIMIT-len(selected)), reason='ready' if len(selected)==LIMIT else 'insufficient_fresh_unmeasured_candidates',
         history_and_safety_exclusions=dict(Counter(excluded.values())))
     return manifest, summary
 
 
-def collect_daily(sources, state, formal, feedback, now, read=None, regional_rows=None):
+def retained_inputs(previous, now, seen, failures):
+    """Retain same-day evidence for unvisited or temporarily unreadable files."""
+    if not previous:
+        return [], []
+    manifest, report = previous
+    day = target_day(now)
+    if (manifest.get('daily_intake_day') != day or report.get('day') != day
+            or manifest.get('generated_utc') != report.get('generated_utc')
+            or not 0 <= now - epoch(manifest['generated_utc']) <= 24*3600
+            or object_sha256(report['sources']) != manifest.get('source_evidence_sha256')):
+        return [], []
+    validate_candidate_manifest(manifest)
+    transient = {f['source'] for f in failures if f['reason'] == 'source_fetch_or_api_failure'
+                 and f.get('http_status') not in (401, 403, 404, 410)}
+    proofs = {}
+    for proof in report['sources']:
+        source = proof['source']
+        if source in seen and source not in transient:
+            continue
+        if proof.get('evidence') != 'path_commit_and_different_playlist_bytes':
+            continue
+        age = now - epoch(proof['file_updated_utc'])
+        if 0 <= age <= MAX_SOURCE_AGE_SECONDS:
+            proofs[source] = dict(proof, age_seconds=age, origin='same_day',
+                priority_refresh=proof.get('priority_refresh', False) and age <= 8*3600)
+    rows = []
+    used = set()
+    for row in manifest['candidates']:
+        refs = sorted(proofs.keys() & set(row['sources']))
+        if refs:
+            rows.append(dict(row, sources=refs, options=row['request_options']))
+            used.update(refs)
+    return rows, [proofs[s] for s in sorted(used)]
+
+
+def collect_daily(sources, state, formal, feedback, now, read=None, regional_rows=None,
+                  *, supplemental_sources=(), previous=None):
     from scripts.home_source_expansion import (ReadBudget, IntakeBudgetExceeded,
         discover_files, MAX_FILES, MAX_REQUESTS, MAX_SECONDS)
     budget = ReadBudget(read or read_url)
     raw_rows, evidence, failures, seen = [], [], [], set()
+    day = target_day(now)
+    new_measured = sum(1 for record in state.get('tested', {}).values()
+        if record.get('measurement_origin') == 'new_candidate' and record.get('last_checked_utc')
+        and datetime.fromtimestamp(epoch(record['last_checked_utc']), ZONE).strftime('%Y%m%d') == day)
     if regional_rows:
         from router.ac86u.regional_channels import CHANNELS
         from router.ac86u.home_contract import station_key
@@ -200,10 +267,13 @@ def collect_daily(sources, state, formal, feedback, now, read=None, regional_row
         except Exception as exc:
             failures.append(dict(source=url, origin=origin, error=type(exc).__name__,
                 reason=str(exc)[:120] if isinstance(exc, ValueError) else 'source_fetch_or_api_failure'))
+            if isinstance(exc, HTTPError):
+                failures[-1]['http_status'] = exc.code
 
     def build():
         normalized = normalize_rows(raw_rows)
-        manifest, summary = build_daily(normalized, state, formal, feedback, now, evidence)
+        manifest, summary = build_daily(normalized, state, formal, feedback, now, evidence,
+                                        new_measured=new_measured)
         summary.update(parsed_rows=len(raw_rows), normalized_rows=len(normalized),
                        normalization_merged_or_invalid=len(raw_rows)-len(normalized))
         return manifest, summary
@@ -219,13 +289,22 @@ def collect_daily(sources, state, formal, feedback, now, read=None, regional_row
                 audit['stop_reason'] = 'file_budget_exhausted'
             else:
                 audit['attempted'] = True
+                # Leave space for independent playlists on low-supply days.
+                # Avoid rebuilding the entire history index for each file.
+                scanned = 0
                 for source in discover_files(now, budget, seen, audit):
-                    before_rows = len(raw_rows)
                     collect(source, 'search')
-                    if len(raw_rows) > before_rows:
+                    scanned += 1
+                    reserve = sum(s['url'] not in seen for s in supplemental_sources)
+                    reserve_due = reserve and len(seen) >= MAX_FILES - reserve
+                    if (scanned % 8 == 0 or LIMIT - manifest['candidate_count'] <= 8
+                            or (reserve_due and summary['new_supply_shortfall'])):
                         manifest, summary = build()
                         if manifest['candidate_count'] >= LIMIT:
                             audit['stop_reason'] = 'target_reached'
+                            break
+                        if reserve_due and summary['new_supply_shortfall']:
+                            audit['stop_reason'] = 'supplement_needed'
                             break
                     if len(seen) >= MAX_FILES:
                         audit['stop_reason'] = 'file_budget_exhausted'
@@ -242,7 +321,36 @@ def collect_daily(sources, state, formal, feedback, now, read=None, regional_row
         elif (audit.get('search_incomplete') or audit['truncated_trees']
               or audit['rejected_repository_metadata'] or audit.get('repository_scan_limited')):
             audit['stop_reason'] = 'search_incomplete'
+    carried, proofs = retained_inputs(previous, now, seen, failures)
+    raw_rows.extend(carried)
+    evidence.extend(proofs)
+    carried_sources = {p['source'] for p in proofs}
     manifest, summary = build()
+    audit.update(same_day_rows=len(carried), before_supplement=manifest['candidate_count'])
+    # Rotate which independent lists get the first opportunity. Reuse the
+    # original time, request and file ceilings, including retries.
+    rotation = int(now // 3600)
+    ordered = sorted(supplemental_sources, key=lambda s: object_sha256([rotation, s['url']]))
+    pending = [s for s in ordered if s['url'] not in seen and s['url'] not in carried_sources]
+    while summary['new_supply_shortfall'] and pending and len(seen) < MAX_FILES:
+        # Compare a small group together so one upstream cannot fill every
+        # remaining slot before alternatives have been considered.
+        group = pending[:min(3, MAX_FILES - len(seen))]
+        pending = pending[len(group):]
+        try:
+            for source in group:
+                collect(source, 'supplement')
+        except IntakeBudgetExceeded as exc:
+            audit['stop_reason'] = str(exc)
+            manifest, summary = build()
+            break
+        manifest, summary = build()
+    if audit['stop_reason'] == 'supplement_needed':
+        audit['stop_reason'] = 'new_target_reached'
+        if summary['new_supply_shortfall']:
+            audit['stop_reason'] = ('file_budget_exhausted' if len(seen) >= MAX_FILES
+                                    else 'supplement_exhausted')
+    audit['supplement_files_attempted'] = sum(x.get('origin') == 'supplement' for x in evidence+failures)
     audit['expansion_net_selected_delta'] = manifest['candidate_count'] - audit.get('registry_selected', manifest['candidate_count'])
     audit.update(requests_used=budget.requests, files_attempted=len(seen),
                  selected_after_expansion=manifest['candidate_count'],
@@ -262,13 +370,17 @@ def main():
         raise ValueError('wrong_history_probe')
     now = time.time()
     registry = root/'config/home-daily-sources.json'
-    sources = json.loads(registry.read_bytes())['sources'] if registry.exists() else [
+    catalog = json.loads(registry.read_bytes()) if registry.exists() else {}
+    sources = catalog['sources'] if catalog else [
         {'url': url, 'group': group} for group, url, _ in build_playlist.SOURCES
         if url.startswith('https://raw.githubusercontent.com/')]
     sources = list({r['url']: r for r in sources}.values())[:MAX_REGISTRY_FILES]
+    paths = [root/'harvest'/name for name in ('home-candidates.json', 'home-discovery-manifest.json')]
+    previous = [json.loads(p.read_bytes()) for p in paths] if all(p.exists() for p in paths) else None
     manifest, summary, evidence, failures, expansion = collect_daily(
         sources, state, (root/'tv-core.m3u').read_bytes(),
         root/'config/home-route-feedback.json', now,
+        supplemental_sources=catalog.get('supplemental_sources', []), previous=previous,
         regional_rows=json.loads((root/'config/regional-sources.json').read_bytes())['candidates']
             if (root/'config/regional-sources.json').exists() else None)
     report = dict(generated_utc=timestamp(now), day=manifest['daily_intake_day'], summary=summary,
@@ -280,8 +392,9 @@ def main():
     print(json.dumps(summary, ensure_ascii=False))
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
-            f.write(f"Daily target {LIMIT}; selected {len(manifest['candidates'])}; shortfall {summary['shortfall']}. "
-                    "Static admission only; household measurement determines qualification.\n")
+            f.write(f"新源目标 {NEW_TARGET} 条，家庭已测 {summary['new_measured']} 条，"
+                    f"待测 {len(manifest['candidates'])} 条，还缺 {summary['new_supply_shortfall']} 条。"
+                    f"新源与历史复测合计上限 {LIMIT} 条，合格与否以家庭实测为准。\n")
 
 
 
@@ -335,13 +448,14 @@ def daily_progress(state, task, now):
     formal_batches = sum(all(r['role']!='candidate' for r in b['tasks']) for b in batches)
     capacity = min(max(0,LIMIT-reserved),int(remaining_s/spacing*4)) if spacing and spacing>0 else None
     from router.ac86u.home_decision import candidate_is_qualified
+    new = [v for v in measured if v.get('measurement_origin') == 'new_candidate']
     old = [v for v in measured if v.get('measurement_origin') == 'historical_recheck']
     old_reserved = {r['candidate_id'] for b in candidate_batches for r in b['tasks']
                     if r.get('measurement_origin') == 'historical_recheck'}
     return dict(day=day, target=LIMIT, measured=len(measured), shortfall=max(0,LIMIT-len(measured)),
-        new_measured=len(measured)-len(old), historical_rechecks_measured=len(old),
-        new_qualified=sum(candidate_is_qualified(v.get('result',{})) for v in measured
-                          if v.get('measurement_origin') != 'historical_recheck'),
+        new_target=NEW_TARGET, new_shortfall=max(0, NEW_TARGET-len(new)),
+        new_measured=len(new), historical_rechecks_measured=len(old),
+        new_qualified=sum(candidate_is_qualified(v.get('result',{})) for v in new),
         historical_rechecks_reserved=len(old_reserved),
         historical_rechecks_qualified=sum(candidate_is_qualified(v.get('result',{})) for v in old),
         qualified=sum(candidate_is_qualified(v.get('result',{})) for v in measured),

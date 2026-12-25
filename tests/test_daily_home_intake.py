@@ -240,3 +240,134 @@ class DailyControllerTests(ThinFixture):
         self.assertEqual(summary['shortfall'],0)
         self.assertLessEqual(manifest['candidate_count'],800)
         self.assertEqual(self.state['tested'],before)
+
+
+class NewSourceGoalTests(ThinFixture):
+    def setUp(self):
+        super().setUp()
+        self.migrated()
+        self.feedback = self.root/'config/home-route-feedback.json'
+        self.primary = 'https://raw.githubusercontent.com/owner/regular/main/live.m3u'
+        self.extra = 'https://raw.githubusercontent.com/owner/extra/main/live.m3u'
+
+    @staticmethod
+    def lines(start, stop):
+        return ''.join(f'CCTV-1,https://h{i}.example.com/live\n' for i in range(start, stop))
+
+    def collect(self, normal, supplement=None, previous=None, *, fallback=False):
+        from scripts.daily_home_intake import collect_daily
+        from urllib.error import HTTPError
+        calls = []
+
+        def read(url, api=False):
+            calls.append((url, api))
+            if '/commits?' in url:
+                return json.dumps([dict(sha=c*40, commit={'committer': {'date': timestamp(self.now-age)}})
+                                   for c, age in [('a', 60), ('b', 120)]]).encode()
+            if fallback and not api:
+                raise HTTPError(url, 502, 'bad gateway', {}, None)
+            if 'b'*40 in url:
+                return self.lines(500, 501).encode()
+            data = supplement if '/extra/' in url else normal
+            if isinstance(data, Exception):
+                raise data
+            return data.encode()
+
+        with mock.patch('scripts.home_source_expansion.discover_files', return_value=[]):
+            m, s, e, f, a = collect_daily([dict(url=self.primary)], self.state, self.formal,
+                self.feedback, self.now, read, previous=previous,
+                supplemental_sources=[dict(url=self.extra)] if supplement is not None else [])
+        self.calls, self.audit, self.failures = calls, a, f
+        self.previous = (m, dict(day=m['daily_intake_day'], generated_utc=m['generated_utc'], sources=e))
+        return m, s
+
+    def test_fills_gap_then_household_reports_only_completed_measurements(self):
+        from scripts.daily_home_intake import daily_progress
+        self.config.update(daily_verified_intake=True, daily_old_source_topup=True,
+            candidate_mode='drain_queue', candidate_budget_mode='night_queue')
+        m, s = self.collect(self.lines(0, 33), self.lines(25, 115))
+        self.assertEqual((m['candidate_count'], s['new_target'], s['new_supply_shortfall']), (50, 50, 0))
+        urls = {r['url'] for r in m['candidates']}
+        self.assertEqual(len(urls), 50)
+        self.assertTrue(all(f'https://h{i}.example.com/live' in urls for i in range(33)))
+        (self.root/'harvest/home-candidates.json').write_bytes(encode(m))
+        first, _ = self.step()
+        self.deliver(first)
+        seen = set()
+        for _ in range(13):
+            task, _ = self.step()
+            status = daily_progress(self.state, task, self.now)
+            self.assertEqual(status['new_shortfall'], 50-len(seen))
+            self.assertEqual(len(task['tasks']), min(4, 50-len(seen)))
+            self.assertTrue(all(t['role']=='candidate' and t.get('measurement_origin')!='historical_recheck'
+                                for t in task['tasks']))
+            seen.update(t['url'] for t in task['tasks'])
+            self.deliver(task)
+        idle, _ = self.step()
+        status = daily_progress(self.state, idle, self.now)
+        self.assertEqual(seen, urls)
+        self.assertEqual((status['new_measured'], status['new_shortfall'], status['target']), (50, 0, 800))
+
+    def test_normal_intake_is_not_capped_at_50(self):
+        m, _ = self.collect(self.lines(0, 95), self.lines(100, 200))
+        self.assertEqual(m['candidate_count'], 95)
+        self.assertFalse(any('/extra/' in url for url, api in self.calls))
+
+    def test_supplement_respects_shared_budgets(self):
+        with mock.patch('scripts.home_source_expansion.MAX_FILES', 1):
+            m, s = self.collect(self.lines(0, 33), self.lines(33, 55))
+        self.assertEqual((self.audit['files_attempted'], m['candidate_count'], s['new_supply_shortfall']),
+                         (1, 33, 17))
+        with mock.patch('scripts.home_source_expansion.MAX_REQUESTS', 4):
+            m, s = self.collect(self.lines(0, 33), self.lines(33, 55))
+        self.assertEqual((self.audit['requests_used'], m['candidate_count'], s['new_supply_shortfall']),
+                         (4, 33, 17))
+        self.assertEqual(self.audit['stop_reason'], 'request_budget_exhausted')
+
+    def test_extra_host_diversity_includes_regular_choices(self):
+        extra = 'CCTV-1,https://h1.example.com/second\nCCTV-1,https://different.example.com/third\n'
+        m, _ = self.collect(self.lines(0, 49), extra)
+        self.assertEqual(m['candidates'][-1]['url'], 'https://different.example.com/third')
+
+    def test_second_run_counts_only_todays_first_measurements(self):
+        for i in range(61):
+            row = make_candidate(dict(name='CCTV-1', url=f'https://h{i}.example.com/live', sources=['old']))
+            self.state['tested'][row['candidate_id']] = dict(result=row,
+                last_checked_utc=timestamp(self.now-(86400 if i == 60 else 10)),
+                measurement_origin='historical_recheck' if 33 <= i < 60 else 'new_candidate')
+        m, s = self.collect(self.lines(0, 65), self.lines(20, 100))
+        self.assertEqual((s['new_measured'], m['candidate_count'], s['new_supply_shortfall']), (33, 17, 0))
+        self.assertFalse(set(self.state['tested']) & {r['candidate_id'] for r in m['candidates']})
+
+    def test_supplement_does_not_bypass_conflicts_bad_routes_or_private_addresses(self):
+        self.feedback.write_text(json.dumps({'bad': {'cctv1': [{'url':'https://h4.example.com/live'}]}}))
+        extra = self.lines(1, 5) + 'CCTV-2,https://h2.example.com/live\nCCTV-1,http://127.0.0.1/live\n'
+        m, s = self.collect(self.lines(0, 2), extra)
+        self.assertEqual({r['url'] for r in m['candidates']},
+                         {f'https://h{i}.example.com/live' for i in (0, 1, 3)})
+        self.assertEqual(s['new_supply_shortfall'], 47)
+
+    def test_fallback_reads_only_pinned_versions_and_counts_every_request(self):
+        m, _ = self.collect(self.lines(0, 2), fallback=True)
+        self.assertEqual(m['candidate_count'], 2)
+        self.assertEqual(self.audit['requests_used'], 5)
+        self.assertEqual([url for url, api in self.calls if api and '/contents/' in url],
+                         ['https://api.github.com/repos/owner/regular/contents/live.m3u?ref='+c*40 for c in 'ab'])
+
+    def test_failed_refresh_rechecks_same_day_evidence_and_never_resurrects_removed_rows(self):
+        original, _ = self.collect(self.lines(0, 3))
+        previous = self.previous
+        self.now += 1800
+        tested = original['candidates'][0]
+        self.state['tested'][tested['candidate_id']] = dict(result=tested)
+        rejected = original['candidates'][1]
+        self.feedback.write_text(json.dumps({'bad': {'cctv1': [{'url':rejected['url']}]}}))
+        kept, _ = self.collect(TimeoutError(), previous=previous)
+        self.assertEqual(kept['candidates'], original['candidates'][2:])
+        replaced, _ = self.collect(self.lines(10, 11), previous=previous)
+        self.assertEqual([r['url'] for r in replaced['candidates']], ['https://h10.example.com/live'])
+        corrupt = copy.deepcopy(previous)
+        corrupt[1]['sources'][0]['revision'] = 'c'*40
+        self.assertEqual(self.collect(TimeoutError(), previous=corrupt)[0]['candidate_count'], 0)
+        self.now += 86400
+        self.assertEqual(self.collect(TimeoutError(), previous=previous)[0]['candidate_count'], 0)
