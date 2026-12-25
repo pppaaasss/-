@@ -537,12 +537,24 @@ def next_tasks(state, cycle, config, current, feedback, now):
             return [dict(task_row(cycle, old['channel_key'], old['url'], 'candidate'),
                          measurement_origin='historical_recheck', continuity_recheck=True)
                     for old in renewals]
+    def historical_batch():
+        from scripts.home_old_source_topup import historical_candidates
+        return [dict(task_row(cycle, old['channel_key'], old['url'], 'candidate'),
+                     measurement_origin='historical_recheck')
+                for old in historical_candidates(state, current, feedback, now, limit)]
+
+    # Balance completed batches, including earlier continuity checks. When
+    # supply is short, finish the available new routes before ordinary top-ups.
+    history_first = topup and config.get('_prefer_history')
+    if history_first:
+        pending = historical_batch()
+        if pending:
+            return pending
     if config.get('daily_verified_intake'):
         from scripts.daily_home_intake import order_daily_candidates
         candidates_ordered = order_daily_candidates(state, config.get('_daily_ids', []), limit)
     else:
         candidates_ordered = sorted(state['queue'].values(), key=lambda r:(r['channel_key'] not in bad, r['candidate_id']))
-    # Unseen candidates take priority over ordinary historical top-ups.
     # Accepted results leave the durable queue, including failures and UNKNOWN.
     if draining and not cycle.get('discovery_closed') and not config.get('_skip_regular_candidates'):
         for candidate in candidates_ordered:
@@ -552,11 +564,8 @@ def next_tasks(state, cycle, config, current, feedback, now):
                     return pending
         if pending:
             return pending
-    if topup:
-        from scripts.home_old_source_topup import historical_candidates
-        for old in historical_candidates(state, current, feedback, now, limit):
-            pending.append(dict(task_row(cycle, old['channel_key'], old['url'], 'candidate'),
-                                measurement_origin='historical_recheck'))
+    if topup and not history_first:
+        pending = historical_batch()
         if pending:
             return pending
     for key in sorted(bad - handled):
@@ -687,15 +696,21 @@ def production_step(state, config, root, reports, now):
     manifest = validate_candidate_manifest(json.loads(manifest_raw))
     intake_current = manifest['formal_playlist']['sha256'] == formal_sha
     if config.get('daily_verified_intake'):
-        from scripts.daily_home_intake import LIMIT, admitted_daily_ids, daily_manifest_ready
+        from scripts.daily_home_intake import (LIMIT, NEW_TARGET, admitted_daily_ids,
+                                               daily_manifest_ready, daily_measurements, origin_counts)
         daily_ready = intake_current and daily_manifest_ready(manifest, now)
-        ids = admitted_daily_ids(manifest, state, formal_raw, feedback, now) if intake_current else []
+        counts = origin_counts(daily_measurements(state, datetime_day(now)))
+        new_done = counts['new_candidate']
+        remaining = max(0, NEW_TARGET - new_done)
+        ids = admitted_daily_ids(manifest, state, formal_raw, feedback, now)[:remaining] if daily_ready and remaining else []
+        gap = remaining - len(ids)
         intake_current = bool(ids)
         config = dict(config, _daily_ids=ids, _daily_manifest_ready=daily_ready,
+                      _prefer_history=not gap and new_done > counts['historical_recheck'],
                       daily_candidates=min(LIMIT, config['daily_candidates']))
         state['daily_intake'] = {'day': datetime_day(now), 'candidate_ids': ids,
-            'available': len(ids), 'target': LIMIT, 'shortfall': max(0, LIMIT-len(ids)),
-            'reason': 'ready' if len(ids) >= LIMIT else 'insufficient_fresh_unmeasured_candidates'}
+            'available': len(ids), 'target': NEW_TARGET, 'shortfall': gap,
+            'reason': 'ready' if not gap else 'insufficient_fresh_unmeasured_candidates'}
     if intake_current:
         for row in manifest['candidates']:
             if row['candidate_id'] not in state['tested'] and (not config.get('daily_verified_intake') or row['candidate_id'] in config['_daily_ids']):

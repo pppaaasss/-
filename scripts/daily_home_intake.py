@@ -26,7 +26,8 @@ from router.ac86u.home_contract import object_sha256, validate_candidate_manifes
 from router.ac86u.thin_contract import epoch, timestamp
 
 LIMIT = 800
-NEW_TARGET = 50
+NEW_SHARE_PERCENT = 50
+NEW_TARGET = LIMIT * NEW_SHARE_PERCENT // 100
 MAX_SOURCE_AGE_SECONDS = 72 * 3600
 MAX_REGISTRY_FILES = 64
 ZONE = ZoneInfo('Asia/Shanghai')
@@ -38,6 +39,16 @@ def target_day(now):
     if local.hour >= 11:
         local += timedelta(days=1)
     return local.strftime('%Y%m%d')
+
+
+def daily_measurements(state, day):
+    return [record for record in state.get('tested', {}).values()
+            if record.get('last_checked_utc') and
+            datetime.fromtimestamp(epoch(record['last_checked_utc']), ZONE).strftime('%Y%m%d') == day]
+
+
+def origin_counts(measured):
+    return Counter(record.get('measurement_origin') for record in measured)
 
 
 def github_file(url):
@@ -151,6 +162,8 @@ def diverse_rows(rows, limit=LIMIT, priority_urls=(), *, prior=()):
 def build_daily(rows, state, formal, feedback, now, evidence, *, new_measured=0):
     if state.get('migration_complete') is not True:
         raise ValueError('history_not_migrated')
+    goal = min(LIMIT, NEW_TARGET)
+    remaining = max(0, goal - new_measured)
     verified = {e['source'] for e in evidence}
     rows = [dict(r, sources=sorted(set(r['sources']) & verified)) for r in rows if set(r['sources']) & verified]
     accepted, excluded = {}, {}
@@ -162,10 +175,10 @@ def build_daily(rows, state, formal, feedback, now, evidence, *, new_measured=0)
         fast_sources = {e['source'] for e in evidence if e.get('priority_refresh')}
         fast_urls = {r['url'] for r in accepted.values() if set(r['sources']) & fast_sources}
         regular = {e['source'] for e in evidence if e.get('origin') != 'supplement'}
-        # Keep all normal discoveries. Only the additional pool fills a gap.
+        # Reruns only fill the unmeasured share of today's 50/50 split.
         normal = [r for r in accepted.values() if regular.intersection(r['sources'])]
-        selected = diverse_rows(normal, limit=LIMIT, priority_urls=fast_urls)
-        gap = min(LIMIT, NEW_TARGET - new_measured) - len(selected)
+        selected = diverse_rows(normal, limit=remaining, priority_urls=fast_urls)
+        gap = remaining - len(selected)
         if gap > 0:
             extra = [r for r in accepted.values() if not regular.intersection(r['sources'])]
             selected.extend(diverse_rows(extra, limit=gap, priority_urls=fast_urls, prior=selected))
@@ -175,12 +188,13 @@ def build_daily(rows, state, formal, feedback, now, evidence, *, new_measured=0)
         generated_utc=timestamp(now), candidate_selector=select)
     selected = manifest['candidates']
     manifest.update(candidates=selected, candidate_count=len(selected), candidate_set_sha256=object_sha256(selected),
-        daily_intake_day=target_day(now), daily_target=LIMIT,
+        daily_intake_day=target_day(now), daily_target=LIMIT, daily_new_target=goal,
         source_evidence_sha256=object_sha256(evidence))
-    summary.update(eligible_count=len(accepted), selected_count=len(selected), target=LIMIT,
-        new_target=NEW_TARGET, new_measured=new_measured,
-        new_supply_shortfall=max(0, NEW_TARGET-new_measured-len(selected)),
-        shortfall=max(0, LIMIT-len(selected)), reason='ready' if len(selected)==LIMIT else 'insufficient_fresh_unmeasured_candidates',
+    gap = remaining - len(selected)
+    summary.update(eligible_count=len(accepted), selected_count=len(selected), target=goal,
+        new_target=goal, new_target_percent=NEW_SHARE_PERCENT, new_measured=new_measured,
+        new_supply_shortfall=gap, daily_limit=LIMIT,
+        shortfall=gap, reason='ready' if not gap else 'insufficient_fresh_unmeasured_candidates',
         history_and_safety_exclusions=dict(Counter(excluded.values())))
     return manifest, summary
 
@@ -227,9 +241,7 @@ def collect_daily(sources, state, formal, feedback, now, read=None, regional_row
     budget = ReadBudget(read or read_url)
     raw_rows, evidence, failures, seen = [], [], [], set()
     day = target_day(now)
-    new_measured = sum(1 for record in state.get('tested', {}).values()
-        if record.get('measurement_origin') == 'new_candidate' and record.get('last_checked_utc')
-        and datetime.fromtimestamp(epoch(record['last_checked_utc']), ZONE).strftime('%Y%m%d') == day)
+    new_measured = origin_counts(daily_measurements(state, day))['new_candidate']
     if regional_rows:
         from router.ac86u.regional_channels import CHANNELS
         from router.ac86u.home_contract import station_key
@@ -283,7 +295,7 @@ def collect_daily(sources, state, formal, feedback, now, read=None, regional_row
             collect(source, 'registry')
         manifest, summary = build()
         audit['registry_selected'] = manifest['candidate_count']
-        if manifest['candidate_count'] < LIMIT:
+        if summary['new_supply_shortfall']:
             audit.update(stop_reason='bounded_search_results_exhausted')
             if len(seen) >= MAX_FILES:
                 audit['stop_reason'] = 'file_budget_exhausted'
@@ -297,10 +309,9 @@ def collect_daily(sources, state, formal, feedback, now, read=None, regional_row
                     scanned += 1
                     reserve = sum(s['url'] not in seen for s in supplemental_sources)
                     reserve_due = reserve and len(seen) >= MAX_FILES - reserve
-                    if (scanned % 8 == 0 or LIMIT - manifest['candidate_count'] <= 8
-                            or (reserve_due and summary['new_supply_shortfall'])):
+                    if scanned % 8 == 0 or summary['new_supply_shortfall'] <= 8 or reserve_due:
                         manifest, summary = build()
-                        if manifest['candidate_count'] >= LIMIT:
+                        if not summary['new_supply_shortfall']:
                             audit['stop_reason'] = 'target_reached'
                             break
                         if reserve_due and summary['new_supply_shortfall']:
@@ -392,7 +403,7 @@ def main():
     print(json.dumps(summary, ensure_ascii=False))
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
-            f.write(f"新源目标 {NEW_TARGET} 条，家庭已测 {summary['new_measured']} 条，"
+            f.write(f"新源目标 {NEW_SHARE_PERCENT}%（{NEW_TARGET} 条），家庭已测 {summary['new_measured']} 条，"
                     f"待测 {len(manifest['candidates'])} 条，还缺 {summary['new_supply_shortfall']} 条。"
                     f"新源与历史复测合计上限 {LIMIT} 条，合格与否以家庭实测为准。\n")
 
@@ -430,8 +441,7 @@ def order_daily_candidates(state, identities, limit):
 
 def daily_progress(state, task, now):
     day = datetime.fromtimestamp(now, ZONE).strftime('%Y%m%d')
-    measured = [v for v in state['tested'].values() if v.get('last_checked_utc') and
-                datetime.fromtimestamp(epoch(v['last_checked_utc']), ZONE).strftime('%Y%m%d') == day]
+    measured = daily_measurements(state, day)
     batches = [b for b in state['batches'].values() if b.get('created_utc') and
                datetime.fromtimestamp(epoch(b['created_utc']), ZONE).strftime('%Y%m%d') == day]
     candidate_batches = [b for b in batches if not b.get('temporary_campaign_id') and any(r['role']=='candidate' for r in b['tasks'])]
@@ -453,7 +463,9 @@ def daily_progress(state, task, now):
     old_reserved = {r['candidate_id'] for b in candidate_batches for r in b['tasks']
                     if r.get('measurement_origin') == 'historical_recheck'}
     return dict(day=day, target=LIMIT, measured=len(measured), shortfall=max(0,LIMIT-len(measured)),
-        new_target=NEW_TARGET, new_shortfall=max(0, NEW_TARGET-len(new)),
+        new_target=NEW_TARGET, new_target_percent=NEW_SHARE_PERCENT,
+        new_share_percent=round(100 * len(new) / len(measured), 1) if measured else None,
+        new_shortfall=max(0, NEW_TARGET-len(new)),
         new_measured=len(new), historical_rechecks_measured=len(old),
         new_qualified=sum(candidate_is_qualified(v.get('result',{})) for v in new),
         historical_rechecks_reserved=len(old_reserved),

@@ -220,7 +220,7 @@ class DailyControllerTests(ThinFixture):
         f=self.root/'config/home-route-feedback.json';f.write_text(json.dumps({'bad':{'cctv1':[{'url':urls[2]}]}}))
         m,summary=build_daily(rows,self.state,self.formal,f,self.now,[{'source':'verified','priority_refresh':True}])
         self.assertEqual([r['url'] for r in m['candidates']],[urls[3]])
-        self.assertEqual(summary['shortfall'],799)
+        self.assertEqual(summary['shortfall'],399)
         self.assertFalse(m['production_eligible'])
 
     def test_large_discovery_filters_history_before_delivery_envelope_limit(self):
@@ -236,7 +236,7 @@ class DailyControllerTests(ThinFixture):
         self.assertEqual(summary['discovery_rows'],10001)
         self.assertEqual(summary['history_and_safety_exclusions'],
                          {'formal_queue_archive_or_tested_history':9200})
-        self.assertEqual(manifest['candidate_count'],800)
+        self.assertEqual(manifest['candidate_count'],400)
         self.assertEqual(summary['shortfall'],0)
         self.assertLessEqual(manifest['candidate_count'],800)
         self.assertEqual(self.state['tested'],before)
@@ -285,8 +285,8 @@ class NewSourceGoalTests(ThinFixture):
         from scripts.daily_home_intake import daily_progress
         self.config.update(daily_verified_intake=True, daily_old_source_topup=True,
             candidate_mode='drain_queue', candidate_budget_mode='night_queue')
-        m, s = self.collect(self.lines(0, 33), self.lines(25, 115))
-        self.assertEqual((m['candidate_count'], s['new_target'], s['new_supply_shortfall']), (50, 50, 0))
+        m, s = self.collect(self.lines(0, 33), self.lines(25, 50))
+        self.assertEqual((m['candidate_count'], s['new_target'], s['new_supply_shortfall']), (50, 400, 350))
         urls = {r['url'] for r in m['candidates']}
         self.assertEqual(len(urls), 50)
         self.assertTrue(all(f'https://h{i}.example.com/live' in urls for i in range(33)))
@@ -297,7 +297,7 @@ class NewSourceGoalTests(ThinFixture):
         for _ in range(13):
             task, _ = self.step()
             status = daily_progress(self.state, task, self.now)
-            self.assertEqual(status['new_shortfall'], 50-len(seen))
+            self.assertEqual(status['new_shortfall'], 400-len(seen))
             self.assertEqual(len(task['tasks']), min(4, 50-len(seen)))
             self.assertTrue(all(t['role']=='candidate' and t.get('measurement_origin')!='historical_recheck'
                                 for t in task['tasks']))
@@ -306,27 +306,28 @@ class NewSourceGoalTests(ThinFixture):
         idle, _ = self.step()
         status = daily_progress(self.state, idle, self.now)
         self.assertEqual(seen, urls)
-        self.assertEqual((status['new_measured'], status['new_shortfall'], status['target']), (50, 0, 800))
+        self.assertEqual((status['new_measured'], status['new_shortfall'], status['target']), (50, 350, 800))
 
-    def test_normal_intake_is_not_capped_at_50(self):
-        m, _ = self.collect(self.lines(0, 95), self.lines(100, 200))
-        self.assertEqual(m['candidate_count'], 95)
+    def test_normal_intake_holds_half_for_history(self):
+        m, _ = self.collect(self.lines(0, 495), self.lines(500, 600))
+        self.assertEqual(m['candidate_count'], 400)
+        self.assertEqual((m['daily_target'], m['daily_new_target']), (800, 400))
         self.assertFalse(any('/extra/' in url for url, api in self.calls))
 
     def test_supplement_respects_shared_budgets(self):
         with mock.patch('scripts.home_source_expansion.MAX_FILES', 1):
             m, s = self.collect(self.lines(0, 33), self.lines(33, 55))
         self.assertEqual((self.audit['files_attempted'], m['candidate_count'], s['new_supply_shortfall']),
-                         (1, 33, 17))
+                         (1, 33, 367))
         with mock.patch('scripts.home_source_expansion.MAX_REQUESTS', 4):
             m, s = self.collect(self.lines(0, 33), self.lines(33, 55))
         self.assertEqual((self.audit['requests_used'], m['candidate_count'], s['new_supply_shortfall']),
-                         (4, 33, 17))
+                         (4, 33, 367))
         self.assertEqual(self.audit['stop_reason'], 'request_budget_exhausted')
 
     def test_extra_host_diversity_includes_regular_choices(self):
         extra = 'CCTV-1,https://h1.example.com/second\nCCTV-1,https://different.example.com/third\n'
-        m, _ = self.collect(self.lines(0, 49), extra)
+        m, _ = self.collect(self.lines(0, 399), extra)
         self.assertEqual(m['candidates'][-1]['url'], 'https://different.example.com/third')
 
     def test_second_run_counts_only_todays_first_measurements(self):
@@ -335,8 +336,8 @@ class NewSourceGoalTests(ThinFixture):
             self.state['tested'][row['candidate_id']] = dict(result=row,
                 last_checked_utc=timestamp(self.now-(86400 if i == 60 else 10)),
                 measurement_origin='historical_recheck' if 33 <= i < 60 else 'new_candidate')
-        m, s = self.collect(self.lines(0, 65), self.lines(20, 100))
-        self.assertEqual((s['new_measured'], m['candidate_count'], s['new_supply_shortfall']), (33, 17, 0))
+        m, s = self.collect(self.lines(0, 65), self.lines(20, 500))
+        self.assertEqual((s['new_measured'], m['candidate_count'], s['new_supply_shortfall']), (33, 367, 0))
         self.assertFalse(set(self.state['tested']) & {r['candidate_id'] for r in m['candidates']})
 
     def test_supplement_does_not_bypass_conflicts_bad_routes_or_private_addresses(self):
@@ -345,7 +346,7 @@ class NewSourceGoalTests(ThinFixture):
         m, s = self.collect(self.lines(0, 2), extra)
         self.assertEqual({r['url'] for r in m['candidates']},
                          {f'https://h{i}.example.com/live' for i in (0, 1, 3)})
-        self.assertEqual(s['new_supply_shortfall'], 47)
+        self.assertEqual(s['new_supply_shortfall'], 397)
 
     def test_fallback_reads_only_pinned_versions_and_counts_every_request(self):
         m, _ = self.collect(self.lines(0, 2), fallback=True)
@@ -371,3 +372,38 @@ class NewSourceGoalTests(ThinFixture):
         self.assertEqual(self.collect(TimeoutError(), previous=corrupt)[0]['candidate_count'], 0)
         self.now += 86400
         self.assertEqual(self.collect(TimeoutError(), previous=previous)[0]['candidate_count'], 0)
+
+    def test_half_share_survives_refresh_and_preserves_the_total_budget(self):
+        from scripts.daily_home_intake import daily_progress
+        self.config.update(daily_verified_intake=True, daily_old_source_topup=True,
+            candidate_mode='drain_queue', candidate_budget_mode='night_queue')
+        m, s = self.collect(self.lines(0, 105), self.lines(90, 550))
+        self.assertEqual((m['candidate_count'], s['new_supply_shortfall']), (400, 0))
+        path = self.root/'harvest/home-candidates.json'
+        path.write_bytes(encode(m))
+        first, _ = self.step()
+        self.deliver(first)
+        for i in range(804):
+            row = make_candidate(dict(name='CCTV-1', url=f'https://past.example.com/{i}', sources=['old']))
+            self.state['tested'][row['candidate_id']] = dict(result=row,
+                last_checked_utc=timestamp(self.now-(86400 if i >= 784 else 60)),
+                measurement_origin='new_candidate' if i < 392 else 'historical_recheck')
+        self.state['native_budget']['candidates'] = 784
+        for expected_new in (392, 396, 396, 400):
+            task, _ = self.step()
+            status = daily_progress(self.state, task, self.now)
+            self.assertEqual(status['new_measured'], expected_new)
+            self.assertEqual(len(task['tasks']), 4)
+            historical = expected_new > status['historical_rechecks_measured']
+            self.assertTrue(all((t.get('measurement_origin') == 'historical_recheck') == historical
+                                for t in task['tasks']))
+            self.deliver(task)
+            # Restore an over-supplied input as if a later harvest finished.
+            path.write_bytes(encode(m))
+        idle, _ = self.step()
+        self.assertFalse(idle.get('tasks'))
+        status = daily_progress(self.state, idle, self.now)
+        self.assertEqual((status['new_measured'], status['historical_rechecks_measured']), (400, 400))
+        self.assertEqual((status['measured'], status['new_share_percent'], status['new_target_percent']),
+                         (800, 50.0, 50))
+        self.assertEqual(self.state['native_budget']['candidates'], 800)

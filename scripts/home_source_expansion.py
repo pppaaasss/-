@@ -1,4 +1,5 @@
 """Bounded text-only GitHub discovery; all remote URLs are constructed locally."""
+import hashlib
 import json
 import re
 import signal
@@ -12,7 +13,8 @@ MAX_REQUESTS = 420  # Bounded within GitHub Actions token rate limits.
 MAX_REPOSITORIES = 40  # Bounded repository tree scans per daily discovery run.
 MAX_READ_SECONDS = 20
 MAX_SECONDS = 1200  # Below the existing 30-minute workflow ceiling.
-SEARCH_TERMS = ('iptv cctv', 'iptv china', 'iptv 卫视', 'iptv 央视', 'iptv-api ipv4')
+SEARCH_TERMS = ('iptv cctv', 'iptv china', 'iptv 卫视', 'iptv 央视', 'iptv-api ipv4',
+                'iptv 直播源', 'iptv 组播')
 SEARCH_LOOKBACK_SECONDS = 72 * 3600
 
 
@@ -56,6 +58,31 @@ class ReadBudget:
                     max(0.000001, previous_timer[0] - (self.clock() - began)), previous_timer[1])
 
 
+def repository_sample(items, seen, now):
+    """Keep relevant anchors and rotate the rest across independent catalogs."""
+    if len(items) <= MAX_REPOSITORIES:
+        return items
+    registered = {'/'.join(url.split('/')[3:5]).casefold() for url in seen}
+    available = [r for r in items if r['full_name'].casefold() not in registered]
+    anchors = available[:MAX_REPOSITORIES // 4]
+    hour = int(now // 3600)
+    def order(repo):
+        seed = f"{hour}:{repo['full_name']}"
+        return hashlib.sha256(seed.encode()).digest()
+    rest = sorted(available[len(anchors):], key=order)
+    # Avoid dozens of near-identical generators crowding out independent lists.
+    independent = [r for r in rest if 'iptv-api' not in r['full_name'].casefold()]
+    chosen = anchors + independent[:MAX_REPOSITORIES // 3]
+    names = {r['full_name'] for r in chosen}
+    for repo in rest + items:
+        if len(chosen) >= MAX_REPOSITORIES:
+            break
+        if repo['full_name'] not in names:
+            chosen.append(repo)
+            names.add(repo['full_name'])
+    return chosen
+
+
 def discover_files(now, read, seen, audit):
     # Repository activity is only a search hint. verified_text remains mandatory.
     day = datetime.fromtimestamp(now - SEARCH_LOOKBACK_SECONDS, timezone.utc).strftime('%Y-%m-%d')
@@ -65,20 +92,22 @@ def discover_files(now, read, seen, audit):
     audit['search_incomplete'] = False
     audit['query_results'] = []
     for terms in SEARCH_TERMS:
-        query = terms + ' pushed:>=' + day + ' archived:false'
+        query = terms + ' pushed:>=' + day + ' archived:false is:public'
         audit['queries'].append(query)
         try:
             result = json.loads(read('https://api.github.com/search/repositories?' + urlencode(
-                dict(q=query, sort='updated', order='desc', per_page=30)), True))
+                dict(q=query, sort='updated', order='desc', per_page=100)), True))
             items = result.get('items')
             if not isinstance(items, list):
                 raise ValueError('invalid_search_response')
             successes += 1
             audit['search_incomplete'] |= bool(result.get('incomplete_results'))
-            audit['query_results'].append(dict(query=query, total_count=result.get('total_count'), returned=len(items[:30])))
-            for repo in items[:30]:
+            audit['query_results'].append(dict(query=query, total_count=result.get('total_count'), returned=len(items[:100])))
+            for repo in items[:100]:
+                if repo.get('private'):
+                    continue
                 name = repo.get('full_name', '')
-                if name not in repositories:
+                if isinstance(name, str) and name and name not in repositories:
                     repositories[name] = dict(repo, discovery_query=query)
         except IntakeBudgetExceeded:
             raise
@@ -91,7 +120,7 @@ def discover_files(now, read, seen, audit):
     audit['repository_scan_limited'] = len(items) > MAX_REPOSITORIES
     pools = []
     visited = set()
-    for repo in items[:MAX_REPOSITORIES]:
+    for repo in repository_sample(items, seen, now):
         name, branch = repo.get('full_name', ''), repo.get('default_branch', '')
         query = repo['discovery_query']
         if getattr(read, 'requests', 0) >= MAX_REQUESTS - 3:
@@ -130,6 +159,12 @@ def discover_files(now, read, seen, audit):
             raise
         except Exception as exc:
             audit['errors'].append(dict(repository=name, reason=type(exc).__name__))
+
+    # Under contention, sample a live list per repository before revisiting it.
+    if audit['repository_scan_limited']:
+        for _, pool in pools:
+            if pool and not file_priority({'path': pool[0]['discovery_path']})[0]:
+                yield pool.popleft()
 
     # Rank each repository by its best actual file hint before spending any
     # file slots; within equal relevance retain cross-repository round robin.

@@ -159,7 +159,8 @@ class DiscoveryFairnessTests(unittest.TestCase):
             calls.append(url)
             if '/search/' in url:
                 q=parse_qs(urlsplit(url).query)['q'][0]
-                self.assertTrue(any(t in q for t in ('cctv','china','卫视','央视','iptv-api')))
+                self.assertTrue(any(t in q for t in ('cctv','china','卫视','央视','iptv-api','直播源','组播')))
+                self.assertIn('is:public', q)
                 return json.dumps({'items':[
                     dict(full_name='o/foreign',default_branch='main',description='Worldwide entertainment'),
                     dict(full_name='o/china',default_branch='main',description='CCTV 中国卫视')]}).encode()
@@ -185,6 +186,16 @@ class DiscoveryFairnessTests(unittest.TestCase):
             with self.assertRaises(expansion.IntakeBudgetExceeded):
                 list(expansion.discover_files(1791060000,budget,set(),audit))
         self.assertEqual(len(calls),2)
+
+    def test_busy_search_rotates_within_tree_budget(self):
+        items = [dict(full_name=f'owner/list{i}') for i in range(120)]
+        seen = {'https://raw.githubusercontent.com/owner/list0/main/live.m3u'}
+        first = expansion.repository_sample(items, seen, 3600)
+        second = expansion.repository_sample(items, seen, 7200)
+        self.assertEqual(first, expansion.repository_sample(items, seen, 3601))
+        self.assertEqual(len({r['full_name'] for r in first}), expansion.MAX_REPOSITORIES)
+        self.assertNotIn(items[0], first)
+        self.assertTrue(any(r not in first for r in second))
 
     def test_read_deadline_interrupts_full_transport_and_restores_alarm(self):
         import signal
