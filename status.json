@@ -1,6 +1,6 @@
 {
   "budget": {
-    "bytes": 3403818143,
+    "bytes": 3345099213,
     "candidates": 800,
     "daily_bytes_limit": 8589934592,
     "daily_candidates_limit": 800,
@@ -9,7 +9,7 @@
     "discovery_bytes_limit": 6442450944,
     "discovery_seconds_limit": 32400,
     "meaning": "used_plus_unsettled_reservations",
-    "seconds": 4428.0
+    "seconds": 4202.0
   },
   "candidate_mode": "drain_queue",
   "candidate_run_kinds": [
@@ -36,7 +36,7 @@
     "new_target_percent": 50,
     "observed_batch_spacing_seconds": 96.69154228855722,
     "qualified": 81,
-    "reason": "WAITING_HOUSEHOLD_OBSERVATIONS",
+    "reason": "SLOT_COMPLETE",
     "reserved_candidate_count": 800,
     "settled_candidate_batches": 202,
     "shortfall": 0,
@@ -64,33 +64,27 @@
     "new_target_percent": 50,
     "observed_batch_spacing_seconds": 96.69154228855722,
     "qualified": 81,
-    "reason": "WAITING_HOUSEHOLD_OBSERVATIONS",
+    "reason": "SLOT_COMPLETE",
     "reserved_candidate_count": 800,
     "settled_candidate_batches": 202,
     "shortfall": 0,
     "target": 800,
     "transition_temporary_measured": 0
   },
-  "generated_utc": "2027-01-02T05:24:55Z",
+  "generated_utc": "2027-01-02T05:26:35Z",
   "history_migrated": true,
-  "issued_task": {
-    "batch_id": "1b72d665d05259fc9e582677a81bb21a1b227d4908a29d4811bab6b9c64d2a02",
-    "created_utc": "2027-01-02T05:24:55Z",
-    "expires_utc": "2027-01-02T05:54:55Z",
-    "meaning": "cloud_issued_not_router_confirmed",
-    "routes": 4
-  },
+  "issued_task": null,
   "last_heartbeat": {
-    "measured_utc": "2027-01-02T05:24:02Z",
-    "received_utc": "2027-01-02T05:24:55Z",
-    "results": 1,
+    "measured_utc": "2027-01-02T05:25:46Z",
+    "received_utc": "2027-01-02T05:26:35Z",
+    "results": 4,
     "stop_reason": "",
     "usage": {
-      "downloaded_bytes": 4195257,
-      "runtime_s": 1.0
+      "downloaded_bytes": 8389934,
+      "runtime_s": 14.0
     }
   },
-  "last_report_generated_utc": "2027-01-01T18:03:31Z",
+  "last_report_generated_utc": "2027-01-02T05:03:32Z",
   "night_sweep": {
     "complete": false,
     "day": "20270102",
@@ -105,15 +99,15 @@
     "belongs_to_active_window": true,
     "candidate_checks_completed": 0,
     "current_first_pass_completed": 53,
-    "current_rechecks_completed": 0,
+    "current_rechecks_completed": 4,
     "current_rechecks_required": 4,
     "current_total": 53,
-    "report_complete": false,
+    "report_complete": true,
     "slot": "20270102-recheck-1300"
   },
   "queue": 2197,
   "router_enabled": null,
-  "state": "WAITING_MEASUREMENTS",
+  "state": "SLOT_COMPLETE",
   "tested": 31845,
   "window": {
     "active": true,
